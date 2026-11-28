@@ -4,6 +4,32 @@ Owner: Sameep.
 
 Prometheus config, Grafana dashboards (one per experiment), alert definitions, and the invariant checker that alerts if any section has enrolled > capacity. Alerts are delivered through an SNS topic.
 
+## Run locally
+
+```sh
+docker compose -f observability/docker-compose.yml up -d --build   # from the repo root
+```
+
+This includes `deploy/docker/docker-compose.yml` (Postgres + app) and adds:
+
+| Service | URL | Notes |
+|---|---|---|
+| Prometheus | http://localhost:9090 | Scrapes `app:8080/metrics` every 5 s; keeps 7 days |
+| Grafana | http://localhost:3000 | Opens on **CRS Overview**. Viewing needs no login; sign in as `admin` / `admin` to edit. |
+
+Stop with `docker compose -f observability/docker-compose.yml down` (add `-v` to also delete the database, Prometheus and Grafana data).
+
+| Path | Contents |
+|---|---|
+| `docker-compose.yml` | Prometheus + Grafana on top of the app stack |
+| `prometheus/prometheus.yml` | Scrape config (local, static target). EC2 service discovery for AWS comes next. |
+| `grafana/provisioning/` | Prometheus datasource (uid `prometheus`) and the dashboard folder; `alerting/` is for the alert rules |
+| `grafana/dashboards/crs-overview.json` | The overview dashboard |
+
+**CRS Overview** panels: headline stats (requests/s, p99 register latency, 5xx rate, seats claimed, pool in use, instances up); traffic (requests by route, responses by status, p50/p95/p99 by route, in-flight); seats (register and drop outcomes, strategy p99); database pool (connections, share of acquires that waited, mean wait); runtime (goroutines, memory, CPU). The `instance` dropdown filters to one or more app servers.
+
+To change the dashboard: edit it in Grafana, then **Export → Export as JSON** and replace `grafana/dashboards/crs-overview.json`. Changes made only in the UI are lost when the Grafana volume is deleted.
+
 ## Metrics exposed by the service
 
 `GET /metrics` on every app instance (Prometheus text format). Code: `internal/metrics/`.
