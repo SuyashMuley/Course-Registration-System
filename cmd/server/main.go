@@ -53,6 +53,14 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
+	// The wrapper forwards Close and Counters, so the checks below still see them.
+	strat = metrics.InstrumentStrategy(strat)
+	if err := metrics.RegisterPool(pool); err != nil {
+		log.Fatal(err)
+	}
+	if err := metrics.RegisterStrategyCounters(strat); err != nil { // redis early rejections, breaker, ...
+		log.Fatal(err)
+	}
 	if c, ok := strat.(io.Closer); ok { // the redis strategy holds a connection
 		defer c.Close()
 	}
@@ -64,8 +72,7 @@ func main() {
 
 	srv := &http.Server{
 		Addr: addr,
-		// TODO(sameep): metrics.Middleware is a pass-through until real metrics land;
-		// /metrics is exposed there too.
+		// metrics.Middleware records request metrics and serves GET /metrics.
 		Handler:           metrics.Middleware(api.NewServer(strat, api.PGSections{Pool: pool}, waitlist.New(pool)).WithReadiness(pool).Routes()),
 		ReadHeaderTimeout: 5 * time.Second,
 	}
