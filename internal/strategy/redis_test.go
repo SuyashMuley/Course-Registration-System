@@ -193,3 +193,117 @@ func TestStrategyNewRejectsUnknownAndNeedsRedisURL(t *testing.T) {
 		t.Fatalf("locking: %v %v", l, err)
 	}
 }
+
+// ---- circuit breaker and counters ----
+
+func TestRedisBreakerOpensAndSkipsRedis(t *testing.T) {
+	f := newFixture(t, 3)
+	f.r.WithBreaker(3, time.Hour) // stays open for the whole test
+	f.mr.Close()                  // Redis goes away
+	ctx := context.Background()
+
+	for i := 1; i <= 10; i++ {
+		if err := f.r.Register(ctx, int64(i), 1); err != nil {
+			t.Fatalf("register %d with Redis down = %v, want it passed to Postgres", i, err)
+		}
+	}
+	c := f.r.Counters()
+	if f.inner.registerCalls.Load() != 10 {
+		t.Fatalf("inner was called %d times, want 10: every request must reach Postgres", f.inner.registerCalls.Load())
+	}
+	if c["breaker_opens"] != 1 {
+		t.Fatalf("breaker_opens = %d, want 1", c["breaker_opens"])
+	}
+	if c["redis_errors"] != 3 {
+		t.Fatalf("redis_errors = %d, want exactly the 3 failures that opened the breaker", c["redis_errors"])
+	}
+	if c["breaker_skipped"] == 0 {
+		t.Fatal("expected later requests to skip Redis while the breaker is open")
+	}
+}
+
+func TestRedisBreakerRecoversThroughAProbe(t *testing.T) {
+	f := newFixture(t, 3)
+	f.r.WithBreaker(2, 50*time.Millisecond)
+	f.mr.Close()
+	ctx := context.Background()
+	for i := 1; i <= 3; i++ { // opens the breaker
+		_ = f.r.Register(ctx, int64(i), 1)
+	}
+	if f.r.Counters()["breaker_opens"] != 1 {
+		t.Fatalf("breaker did not open: %v", f.r.Counters())
+	}
+
+	if err := f.mr.Restart(); err != nil { // Redis comes back
+		t.Fatal(err)
+	}
+	time.Sleep(120 * time.Millisecond) // cooldown over: the next request is the probe
+	if err := f.r.Register(ctx, 4, 1); err != nil {
+		t.Fatal(err)
+	}
+	if !f.mr.Exists(counterKey(1)) {
+		t.Fatal("after the probe succeeded, Redis should be in use again and hold the seat counter")
+	}
+	skippedBefore := f.r.Counters()["breaker_skipped"]
+	_ = f.r.Register(ctx, 5, 1)
+	if f.r.Counters()["breaker_skipped"] != skippedBefore {
+		t.Fatal("breaker should be closed again: requests must use Redis, not skip it")
+	}
+}
+
+func TestRedisBreakerReopensWhenProbeFails(t *testing.T) {
+	f := newFixture(t, 3)
+	f.r.WithBreaker(2, 50*time.Millisecond)
+	f.mr.Close() // and it stays down
+	ctx := context.Background()
+	for i := 1; i <= 3; i++ {
+		_ = f.r.Register(ctx, int64(i), 1)
+	}
+	opens := f.r.Counters()["breaker_opens"]
+
+	time.Sleep(120 * time.Millisecond) // cooldown over: this request probes, and fails
+	_ = f.r.Register(ctx, 4, 1)
+	if got := f.r.Counters()["breaker_opens"]; got != opens+1 {
+		t.Fatalf("breaker_opens = %d, want %d: a failed probe must re-open the breaker", got, opens+1)
+	}
+	skipped := f.r.Counters()["breaker_skipped"]
+	_ = f.r.Register(ctx, 5, 1) // right after: must skip Redis again
+	if f.r.Counters()["breaker_skipped"] <= skipped {
+		t.Fatal("after a failed probe the breaker should skip Redis again")
+	}
+}
+
+func TestRedisCountersTrackRejectionsAndLoads(t *testing.T) {
+	f := newFixture(t, 2)
+	ctx := context.Background()
+	_ = f.r.Register(ctx, 1, 1) // loads the counter (2), takes a seat (1)
+	_ = f.r.Register(ctx, 2, 1) // takes the last seat (0)
+	_ = f.r.Register(ctx, 3, 1) // rejected by Redis alone
+	_ = f.r.Register(ctx, 4, 1) // rejected by Redis alone
+	c := f.r.Counters()
+	if c["passed_to_postgres"] != 2 || c["early_rejections"] != 2 || c["counter_loads"] != 1 {
+		t.Fatalf("counters = %v, want passed 2, early_rejections 2, counter_loads 1", c)
+	}
+	var _ CounterSource = f.r // compile-time check that Redis implements CounterSource
+}
+
+// With Redis down, an OPEN breaker must make requests fast again. Without it every request
+// waits for failed Redis calls (about 400 ms each in our measurements, so 50 requests would
+// take many seconds). The generous limit keeps this from being flaky.
+func TestRedisBreakerRestoresSpeed(t *testing.T) {
+	f := newFixture(t, 3)
+	f.r.WithBreaker(2, time.Hour)
+	f.mr.Close()
+	ctx := context.Background()
+	for i := 1; i <= 3; i++ { // opens the breaker (slow: real failed calls)
+		_ = f.r.Register(ctx, int64(i), 1)
+	}
+	start := time.Now()
+	for i := 0; i < 50; i++ {
+		_ = f.r.Register(ctx, int64(100+i), 1)
+		_ = f.r.Drop(ctx, int64(100+i), 1)
+	}
+	if took := time.Since(start); took > time.Second {
+		t.Fatalf("100 calls with the breaker open took %v; Redis is not being skipped", took)
+	}
+}

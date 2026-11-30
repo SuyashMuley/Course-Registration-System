@@ -36,6 +36,14 @@ type SeatStrategy interface {
 	Drop(ctx context.Context, studentID, sectionID int64) error
 }
 
+// CounterSource is implemented by strategies that keep counters worth exporting. Today
+// only the redis strategy does (early rejections, requests passed to Postgres, Redis errors,
+// circuit-breaker activity). The metrics code can type-assert a SeatStrategy to this and
+// publish the values; main.go also logs them at shutdown.
+type CounterSource interface {
+	Counters() map[string]int64
+}
+
 // New returns the strategy with the given name ("naive", "atomic", "locking" or "redis").
 func New(name string, pool *pgxpool.Pool) (SeatStrategy, error) {
 	switch name {

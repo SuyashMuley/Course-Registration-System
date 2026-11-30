@@ -74,7 +74,7 @@ Orders 1–5 are done and merged as of Nov 22. Remaining before submission: the 
 | E1 for the locking and redis strategies: `loadtest/e1-correctness/run-strategies.sh` (new file in Santosh's directory, needs his review), rows added to `results/e1_summary.csv` | Done (Nov 30), 3 runs each |
 | GitHub Actions workflow `.github/workflows/ci.yml` (gofmt, vet, build, all tests with a Postgres service) | Written, not yet run on GitHub. Uses `go-version-file: go.mod`; check the first run. |
 | E1 drop storm and waitlist-order check over HTTP: `loadtest/e1-correctness/drop-storm/` (new folder; `CODEOWNERS` gives it to Suyash) | **Done (Nov 30), 3 runs per strategy:** atomic, locking, and redis passed 9 of 9; naive failed 3 of 3, as expected. Results in `results/drop_storm_summary.csv`. Rerun on AWS pending. |
-| Circuit breaker for the Redis strategy (for the E5 Redis-kill test) | Not started |
+| Circuit breaker for the Redis strategy (for the E5 Redis-kill test), `/readyz` database readiness endpoint, and exported strategy counters (`strategy.CounterSource`, logged at shutdown) | **Done (Nov 30), uncommitted:** breaker opens after 5 consecutive Redis failures and skips Redis for a cooldown (`REDIS_BREAKER_COOLDOWN`, default 5 s), then probes once; `/readyz` returns 503 when the database is unreachable while `/healthz` stays 200 (checked against a real stopped database); all tests pass under `-race` with Postgres. Sameep can publish the counters in Prometheus. |
 
 ## Git order (to avoid conflicts)
 

@@ -10,6 +10,7 @@ import (
 	"log"
 	"net/http"
 	"strconv"
+	"time"
 
 	"github.com/SuyashMuley/Course-Registration-System/internal/strategy"
 	"github.com/SuyashMuley/Course-Registration-System/internal/waitlist"
@@ -38,24 +39,47 @@ type WaitlistStore interface {
 	Info(ctx context.Context, sectionID int64) (waitlist.Info, error)
 }
 
+// Pinger reports whether a dependency is reachable. *pgxpool.Pool satisfies it.
+type Pinger interface {
+	Ping(ctx context.Context) error
+}
+
 // Server wires the seat strategy, section reads and the waitlist to HTTP routes.
 type Server struct {
 	strat    strategy.SeatStrategy
 	sections SectionStore
 	wl       WaitlistStore
+	ready    Pinger // database check behind /readyz; nil means "always ready"
 }
 
 func NewServer(s strategy.SeatStrategy, store SectionStore, wl WaitlistStore) *Server {
 	return &Server{strat: s, sections: store, wl: wl}
 }
 
+// WithReadiness makes GET /readyz check the database through p (normally the connection
+// pool). Without it /readyz always answers ready, which keeps the tests simple.
+func (s *Server) WithReadiness(p Pinger) *Server {
+	s.ready = p
+	return s
+}
+
+// readyTimeout bounds the database check so a hung database cannot hang the probe.
+const readyTimeout = 2 * time.Second
+
 // Routes returns the router. Go 1.22+ method and wildcard patterns are used.
 func (s *Server) Routes() *http.ServeMux {
 	mux := http.NewServeMux()
+	// /healthz is LIVENESS: the process is up. It never touches the database, so a database
+	// outage does not make an orchestrator restart healthy app instances.
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusOK)
 		_, _ = w.Write([]byte("ok"))
 	})
+	// /readyz is READINESS: this instance can serve registrations, which needs the database.
+	// A load balancer should use it, so an instance that lost its database is taken out of
+	// rotation instead of returning errors. Redis is deliberately NOT part of readiness:
+	// the Redis strategy fails open, so a Redis outage does not stop registrations.
+	mux.HandleFunc("GET /readyz", s.handleReady)
 	mux.HandleFunc("POST /register", s.handleRegister)
 	mux.HandleFunc("POST /drop", s.handleDrop)
 	mux.HandleFunc("GET /sections/{id}", s.handleSection)
@@ -75,6 +99,19 @@ type response struct {
 	Status   string `json:"status"`
 	Error    string `json:"error,omitempty"`
 	Position int    `json:"position,omitempty"` // waitlist position, 1 = next in line
+}
+
+func (s *Server) handleReady(w http.ResponseWriter, r *http.Request) {
+	if s.ready != nil {
+		ctx, cancel := context.WithTimeout(r.Context(), readyTimeout)
+		defer cancel()
+		if err := s.ready.Ping(ctx); err != nil {
+			log.Printf("readyz: database not reachable: %v", err)
+			writeJSON(w, http.StatusServiceUnavailable, response{Status: "not_ready", Error: "database unreachable"})
+			return
+		}
+	}
+	writeJSON(w, http.StatusOK, response{Status: "ready"})
 }
 
 func (s *Server) handleRegister(w http.ResponseWriter, r *http.Request) {

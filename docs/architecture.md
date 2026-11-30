@@ -53,6 +53,15 @@ Redis may only say **no**; only Postgres can say **yes**. Redis rejects requests
 | AWS Budgets | Cost thresholds for our own AWS spend. |
 | SNS topic | Delivers all alerts by email or a chat webhook. |
 
+## Health and failure behavior
+
+| Endpoint / mechanism | Behavior |
+|---|---|
+| `GET /healthz` | Liveness: the process is up. Never touches the database, so a database outage does not make an orchestrator restart healthy instances. |
+| `GET /readyz` | Readiness: pings the database (2 s limit) and returns 503 when it is unreachable. A load balancer should use this one. Redis is not part of readiness, because the Redis strategy fails open. |
+| Redis circuit breaker | After 5 consecutive Redis failures the breaker opens and Redis is skipped for a cooldown (`REDIS_BREAKER_COOLDOWN`, default 5 s); then one request probes Redis and the breaker closes on success. Without it each request waits roughly 400 ms for failed Redis calls. |
+| Strategy counters | The redis strategy exposes `early_rejections`, `passed_to_postgres`, `redis_errors`, `breaker_skipped`, `breaker_opens`, and `counter_loads` (`strategy.CounterSource`); `main.go` logs them at shutdown, and the metrics code can publish them. |
+
 ## Request flows
 
 1. **Register (primary region):** client → ALB → Go app → Redis admission check (may say no) → one Postgres statement: claim a seat, or join the waitlist, or report full → response (ENROLLED, WAITLISTED #n, or FULL).

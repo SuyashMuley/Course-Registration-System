@@ -6,6 +6,7 @@
 //	STRATEGY       "atomic" (default), "naive" (the E1 failure baseline), "locking", or "redis"
 //	REDIS_URL      required for STRATEGY=redis, e.g. redis://localhost:6379/0
 //	REDIS_COUNTER_TTL  optional, default 5s (how long a Redis seat counter lives)
+//	REDIS_BREAKER_COOLDOWN  optional, default 5s (how long to skip a failing Redis)
 //	PORT           listen port, default 8080
 //	DB_MAX_CONNS   connection pool size, default 20
 //
@@ -65,7 +66,7 @@ func main() {
 		Addr: addr,
 		// TODO(sameep): metrics.Middleware is a pass-through until real metrics land;
 		// /metrics is exposed there too.
-		Handler:           metrics.Middleware(api.NewServer(strat, api.PGSections{Pool: pool}, waitlist.New(pool)).Routes()),
+		Handler:           metrics.Middleware(api.NewServer(strat, api.PGSections{Pool: pool}, waitlist.New(pool)).WithReadiness(pool).Routes()),
 		ReadHeaderTimeout: 5 * time.Second,
 	}
 
@@ -79,5 +80,9 @@ func main() {
 	log.Printf("listening on %s (strategy=%s, max_conns=%d)", addr, strat.Name(), cfg.MaxConns)
 	if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
 		log.Fatal(err)
+	}
+	// Strategy counters (for example Redis early rejections) are handy in load-test logs.
+	if c, ok := strat.(strategy.CounterSource); ok {
+		log.Printf("strategy counters at shutdown: %v", c.Counters())
 	}
 }
