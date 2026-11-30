@@ -26,6 +26,7 @@
 /infra/                    @santosh50
 /deploy/                   @santosh50
 /loadtest/                 @santosh50
+/loadtest/e3-strategies/  @SuyashMuley
 
 # Shared docs: any one of the team may review
 /docs/                     @SuyashMuley @santosh50 @samsaw777

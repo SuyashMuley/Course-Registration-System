@@ -48,7 +48,7 @@ Orders 1–5 are done and merged as of Nov 22. Remaining before submission: the 
 | `infra/terraform/` (VPC, ALB, EC2, RDS Multi-AZ, ElastiCache, SNS) | Santosh |
 | `internal/strategy/redis.go` (admission filter; the Redis client and config live in this package) | Suyash. Done (Nov 30), tests pass (unit tests with miniredis, integration against Postgres); PR to open. Needs Redis in `docker-compose.yml` (Santosh) to run end to end. |
 | `loadtest/e2-scaling/` | Santosh |
-| `loadtest/e3-strategies/` | Suyash |
+| `loadtest/e3-strategies/` | Suyash. Written and smoke-tested (Nov 30): `run.sh` runs all four strategies, interleaved, and writes `results/e3_summary.csv`. The real runs (3 per strategy, 30 s) are still to do; PR to open. |
 | `observability/alerts/`, `observability/invariant-checker/` (enrollment, waitlist cap, order) | Sameep |
 | Prometheus EC2 service discovery config | Sameep |
 
