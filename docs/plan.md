@@ -35,7 +35,7 @@ Orders 1–5 are done and merged as of Nov 22. Remaining before submission: the 
 
 | File | Owner |
 |---|---|
-| `internal/strategy/locking.go` | Suyash |
+| `internal/strategy/locking.go` | Suyash. Done (Nov 30), tests pass against Postgres; PR to open. |
 | Waitlist backend in `internal/waitlist/`: join, leave, position, promote-next in the drop transaction (the schema is already in `migrations/001_init.sql`). Suyash wires the routes into `internal/api/` and calls the promotion from the drop path, in a small PR. | Sameep (backend), Suyash (wiring) |
 | `internal/metrics/metrics.go` (real Prometheus metrics and `/metrics`) | Sameep |
 | `observability/prometheus.yml`, first Grafana dashboard | Sameep |
@@ -46,7 +46,7 @@ Orders 1–5 are done and merged as of Nov 22. Remaining before submission: the 
 | File | Owner |
 |---|---|
 | `infra/terraform/` (VPC, ALB, EC2, RDS Multi-AZ, ElastiCache, SNS) | Santosh |
-| `internal/strategy/redis.go` (admission filter) | Suyash |
+| `internal/strategy/redis.go` (admission filter; the Redis client and config live in this package) | Suyash. Done (Nov 30), tests pass (unit tests with miniredis, integration against Postgres); PR to open. Needs Redis in `docker-compose.yml` (Santosh) to run end to end. |
 | `loadtest/e2-scaling/` | Santosh |
 | `loadtest/e3-strategies/` | Suyash |
 | `observability/alerts/`, `observability/invariant-checker/` (enrollment, waitlist cap, order) | Sameep |

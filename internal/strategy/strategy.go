@@ -27,24 +27,27 @@ var (
 // Implemented (one file each):
 //   - naive.go    read-then-write, no concurrency control (expected to over-enroll)
 //   - atomic.go   one SQL statement: UPDATE ... WHERE enrolled < capacity
-//
-// Planned:
-//   - locking.go  SELECT ... FOR UPDATE
-//   - redis.go    Redis admission filter in front of the atomic update (Redis may only say no)
+//   - locking.go  SELECT ... FOR UPDATE in a transaction
+//   - redis.go    Redis admission filter in front of atomic (Redis may only say no;
+//     it also holds the Redis client and config, REDIS_URL and REDIS_COUNTER_TTL)
 type SeatStrategy interface {
 	Name() string
 	Register(ctx context.Context, studentID, sectionID int64) error
 	Drop(ctx context.Context, studentID, sectionID int64) error
 }
 
-// New returns the strategy with the given name ("naive" or "atomic").
+// New returns the strategy with the given name ("naive", "atomic", "locking" or "redis").
 func New(name string, pool *pgxpool.Pool) (SeatStrategy, error) {
 	switch name {
 	case "naive":
 		return NewNaive(pool), nil
 	case "atomic":
 		return NewAtomic(pool), nil
+	case "locking":
+		return NewLocking(pool), nil
+	case "redis":
+		return newRedisFromEnv(pool)
 	default:
-		return nil, fmt.Errorf("unknown strategy %q (want naive or atomic)", name)
+		return nil, fmt.Errorf("unknown strategy %q (want naive, atomic, locking or redis)", name)
 	}
 }

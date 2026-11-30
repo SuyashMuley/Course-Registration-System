@@ -3,7 +3,9 @@
 // Configuration (environment variables):
 //
 //	DATABASE_URL   required, e.g. postgres://user:pass@localhost:5432/registration
-//	STRATEGY       "atomic" (default) or "naive" (the E1 failure baseline)
+//	STRATEGY       "atomic" (default), "naive" (the E1 failure baseline), "locking", or "redis"
+//	REDIS_URL      required for STRATEGY=redis, e.g. redis://localhost:6379/0
+//	REDIS_COUNTER_TTL  optional, default 5s (how long a Redis seat counter lives)
 //	PORT           listen port, default 8080
 //	DB_MAX_CONNS   connection pool size, default 20
 //
@@ -13,6 +15,7 @@ package main
 import (
 	"context"
 	"errors"
+	"io"
 	"log"
 	"net/http"
 	"os"
@@ -48,6 +51,9 @@ func main() {
 	strat, err := strategy.New(name, pool)
 	if err != nil {
 		log.Fatal(err)
+	}
+	if c, ok := strat.(io.Closer); ok { // the redis strategy holds a connection
+		defer c.Close()
 	}
 
 	addr := ":8080"
