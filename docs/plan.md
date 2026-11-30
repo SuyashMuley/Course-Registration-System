@@ -47,8 +47,8 @@ Orders 1–5 are done and merged as of Nov 22. Remaining before submission: the 
 |---|---|
 | `infra/terraform/` (VPC, ALB, EC2, RDS Multi-AZ, ElastiCache, SNS) | Santosh. Not started in the repo; this blocks E2, E5, and the AWS runs of E1 and E3. |
 | `internal/strategy/redis.go` (admission filter; the Redis client and config live in this package) | Suyash. Done (Nov 30), tests pass (unit tests with miniredis, integration against Postgres). On branch `dev_suyash`; PR to merge. Redis for local runs comes from `loadtest/e3-strategies/docker-compose.redis.yml`, so Santosh's compose file is not blocking. |
-| `loadtest/e2-scaling/` | Santosh |
-| `loadtest/e3-strategies/` | Suyash. **Done on a laptop (Nov 30):** hot and spread profiles, 4 rounds each, rotating order, fresh Postgres per run, results in `results/e3_summary.csv` (also in proposal Section 6). Still to do: rerun on AWS, open-loop latency. |
+| `loadtest/e2-scaling/` | Santosh. **Local prototype by Suyash, run in full on a laptop (Nov 30):** nginx plus 1, 2, 4, or 8 app instances, spread and hot profiles, 4 rounds each, load verified even in all 32 runs. Results in `results/e2_summary.csv` and proposal Section 6: spread scaled 2.3x, 3.8x, 5.2x; hot did not scale (0.79x at 8). Found the Postgres connection limit (8 x pool 20 > 100). **Needs Santosh's review; the AWS version (instances behind an ALB, each on its own machine) is still his.** |
+| `loadtest/e3-strategies/` | Suyash. **Done on a laptop (Nov 30):** hot, spread, hot with a 50-spot waitlist, and hot at a fixed 2,000 iterations/s; 4 rounds each, rotating order, fresh Postgres per run; results in `results/e3_summary.csv` (also in proposal Section 6). Still to do: rerun on AWS, a second arrival rate near saturation. |
 | `observability/alerts/`, `observability/invariant-checker/` (enrollment, waitlist cap, order) | Sameep. Not started in the repo. |
 | Prometheus EC2 service discovery config | Sameep |
 
@@ -71,10 +71,12 @@ Orders 1–5 are done and merged as of Nov 22. Remaining before submission: the 
 
 | Item | Status |
 |---|---|
+| Ten more naive E1 runs (runs 4 to 13, `RUN_OFFSET` added to `run-strategies.sh`) | Done (Nov 30): over-enrolled by 1 to 990 in every run (median 419) |
 | E1 for the locking and redis strategies: `loadtest/e1-correctness/run-strategies.sh` (new file in Santosh's directory, needs his review), rows added to `results/e1_summary.csv` | Done (Nov 30), 3 runs each |
 | GitHub Actions workflow `.github/workflows/ci.yml` (gofmt, vet, build, all tests with a Postgres service) | Written, not yet run on GitHub. Uses `go-version-file: go.mod`; check the first run. |
 | E1 drop storm and waitlist-order check over HTTP: `loadtest/e1-correctness/drop-storm/` (new folder; `CODEOWNERS` gives it to Suyash) | **Done (Nov 30), 3 runs per strategy:** atomic, locking, and redis passed 9 of 9; naive failed 3 of 3, as expected. Results in `results/drop_storm_summary.csv`. Rerun on AWS pending. |
 | Circuit breaker for the Redis strategy (for the E5 Redis-kill test), `/readyz` database readiness endpoint, and exported strategy counters (`strategy.CounterSource`, logged at shutdown) | **Done (Nov 30), uncommitted:** breaker opens after 5 consecutive Redis failures and skips Redis for a cooldown (`REDIS_BREAKER_COOLDOWN`, default 5 s), then probes once; `/readyz` returns 503 when the database is unreachable while `/healthz` stays 200 (checked against a real stopped database); all tests pass under `-race` with Postgres. Sameep can publish the counters in Prometheus. |
+| Redis filter fix: the counter now tracks seats left only (it used to add open waitlist spots, so with any waitlist capacity it almost never rejected early) | **Fixed (Nov 30), uncommitted.** Found by measurement: with a 50-spot waitlist cap the redis strategy dropped from 26.7k to 11.1k ops/s and its median register latency rose from 0.85 to 7.9 ms. Regression test `TestRedisRejectsEarlyEvenWhenWaitlistHasRoom` fails on the old SQL and passes on the fix. Earlier E3, E1, and drop-storm results used waitlist cap 0 or stayed safe, so they remain valid. |
 
 ## Git order (to avoid conflicts)
 

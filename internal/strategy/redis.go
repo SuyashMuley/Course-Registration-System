@@ -19,23 +19,28 @@ import (
 //
 // THE RULE: Redis may only say NO. Only Postgres can say YES.
 //
-// For each section Redis keeps a counter of "remaining" = seats left + waitlist spots
-// left. When it reaches zero the section and its waitlist are full, so Redis rejects the
-// request immediately and Postgres never sees it. That is what protects the database
-// during a spike. Every request Redis lets through is still decided by Postgres (the
-// Atomic strategy), so a wrong counter can never break zero over-enrollment:
+// For each section Redis keeps a counter of SEATS LEFT. When it reaches zero the section
+// is full, so Redis rejects the register request immediately and Postgres never sees it.
+// That is what protects the database during a spike. Every request Redis lets through is
+// still decided by Postgres (the Atomic strategy), so a wrong counter can never break
+// zero over-enrollment:
 //
 //   - counter too high (it missed a decrement): the request reaches Postgres, which says
 //     "full". Harmless, it only costs a database round trip.
 //   - counter too low (it missed an increment): Redis wrongly says "full". The student
 //     retries. Bounded by the counter TTL, after which it is reloaded from Postgres.
 //
+// WAITLIST SPACE IS DELIBERATELY NOT COUNTED. /register can never use a waitlist spot
+// (joining the waitlist is a separate call), so a full section with an open waitlist must
+// still be answered "full" at once. An earlier version also counted open waitlist spots,
+// and with any waitlist capacity the filter almost never rejected anything.
+//
 // Counter upkeep:
-//   - Register succeeds: remaining - 1 (a seat was taken).
-//   - Drop succeeds: remaining + 1 immediately. Whether or not the freed seat was given to
-//     a waitlisted student, a seat plus a waitlist spot together grew by one.
-//   - Waitlist join or leave does not go through this strategy, so it is not tracked
-//     here; the TTL reload corrects the counter.
+//   - Register succeeds: seats left - 1.
+//   - Drop succeeds: seats left + 1 immediately. If a waitlisted student was promoted
+//     into the freed seat this overcounts by one (the seat is already taken again), which
+//     is the safe direction: the request reaches Postgres, which says "full". The TTL
+//     reload corrects it. Waitlist joins and leaves do not change seats left.
 //   - The key has a TTL (default 5 s). A missing key is reloaded from Postgres, which is
 //     also what repairs an empty Redis after a restart.
 //
@@ -50,7 +55,7 @@ import (
 type Redis struct {
 	inner SeatStrategy
 	rdb   *redis.Client
-	load  RemainingLoader
+	load  SeatsLeftLoader
 	ttl   time.Duration
 	sf    singleflight.Group
 	br    breaker
@@ -108,18 +113,18 @@ func (b *breaker) failure() {
 	b.probing.Store(false)
 }
 
-// RemainingLoader returns seats left plus waitlist spots left for a section.
+// SeatsLeftLoader returns the number of seats left in a section.
 // ok is false when the section does not exist.
-type RemainingLoader func(ctx context.Context, sectionID int64) (remaining int64, ok bool, err error)
+type SeatsLeftLoader func(ctx context.Context, sectionID int64) (remaining int64, ok bool, err error)
 
 const defaultCounterTTL = 5 * time.Second
 
 // NewRedis builds the filter in front of the Atomic strategy, loading counters from pool.
 func NewRedis(pool *pgxpool.Pool, rdb *redis.Client, ttl time.Duration) *Redis {
-	return newRedisWith(NewAtomic(pool), rdb, pgRemaining(pool), ttl)
+	return newRedisWith(NewAtomic(pool), rdb, pgSeatsLeft(pool), ttl)
 }
 
-func newRedisWith(inner SeatStrategy, rdb *redis.Client, load RemainingLoader, ttl time.Duration) *Redis {
+func newRedisWith(inner SeatStrategy, rdb *redis.Client, load SeatsLeftLoader, ttl time.Duration) *Redis {
 	if ttl <= 0 {
 		ttl = defaultCounterTTL
 	}
@@ -182,7 +187,7 @@ func (r *Redis) Drop(ctx context.Context, studentID, sectionID int64) error {
 	return err
 }
 
-func counterKey(sectionID int64) string { return fmt.Sprintf("crs:remaining:%d", sectionID) }
+func counterKey(sectionID int64) string { return fmt.Sprintf("crs:seats_left:%d", sectionID) }
 
 // rejectEarly reports whether Redis can already say "full". It returns false (let the
 // request through to Postgres) whenever it is unsure.
@@ -280,14 +285,12 @@ func (r *Redis) noteError(err error) {
 	}
 }
 
-// pgRemaining reads seats left + waitlist spots left for a section from Postgres.
-func pgRemaining(pool *pgxpool.Pool) RemainingLoader {
+// pgSeatsLeft reads the seats left in a section from Postgres.
+func pgSeatsLeft(pool *pgxpool.Pool) SeatsLeftLoader {
 	return func(ctx context.Context, sectionID int64) (int64, bool, error) {
 		var remaining int64
 		err := pool.QueryRow(ctx, `
-			SELECT (capacity - enrolled)
-			     + (waitlist_cap - (SELECT count(*) FROM waitlist WHERE section_id = $1))
-			  FROM sections WHERE id = $1`, sectionID,
+			SELECT capacity - enrolled FROM sections WHERE id = $1`, sectionID,
 		).Scan(&remaining)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return 0, false, nil // unknown section: let Atomic answer not-found

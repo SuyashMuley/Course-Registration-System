@@ -1,0 +1,31 @@
+# Turns the local stack into "N app instances behind nginx". Use it as a second -f file
+# (run.sh does this for you). Needs Docker Compose 2.24 or newer (for `!reset`).
+#
+#   docker compose -p crs-e2 -f deploy/docker/docker-compose.yml \
+#                  -f loadtest/e2-scaling/docker-compose.scale.yml \
+#                  up -d --scale app=4 app nginx
+#
+# Prototype written by Suyash for Santosh to review and adopt: Santosh owns this directory.
+services:
+  app:
+    ports: !reset []        # replicas cannot all publish host port 8080; nginx does instead
+    expose:
+      - "8080"
+    cpus: ${APP_CPUS:-0.25} # cap each instance, so adding instances really adds capacity
+
+  # Postgres defaults to max_connections=100, but N app instances open up to N x DB_MAX_CONNS (20)
+  # connections: 8 instances need 160 and are refused ("too many clients already"). Raised here so
+  # E2 measures locks and CPU rather than that limit. On AWS the same budget applies: RDS allows
+  # a number of connections set by the instance class, so instances x pool size must fit inside it.
+  postgres:
+    command: ["postgres", "-c", "max_connections=${PG_MAX_CONNECTIONS:-400}"]
+
+  nginx:
+    image: nginx:1.27-alpine
+    # Relative paths resolve from the FIRST -f file (deploy/docker/), hence the ../..
+    volumes:
+      - ../../loadtest/e2-scaling/nginx.conf:/etc/nginx/nginx.conf:ro
+    ports:
+      - "8080:8080"         # same host port as the single-instance stack, so scripts need no change
+    depends_on:
+      - app

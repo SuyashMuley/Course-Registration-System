@@ -13,7 +13,9 @@
 #
 # WARNING: the compose project's volumes are deleted before every run. The default project
 # name (crs-e1x) is separate from the plain `crs` stack from README.md, so your data there is safe.
-# Needs Docker. Settings: STRATEGIES ["locking redis"], RUNS [3], PROJECT [crs-e1x], K6_IMAGE.
+# Needs Docker. Settings: STRATEGIES ["locking redis"], RUNS [3], PROJECT [crs-e1x], K6_IMAGE,
+# RUN_OFFSET [0]: added to the run number written to the CSV and the file names, so extra
+# runs can continue after earlier ones (RUN_OFFSET=3 RUNS=10 labels the runs 4 to 13).
 # Added by Suyash (E1 follow-up), reviewed by Santosh as owner of this directory.
 set -euo pipefail
 
@@ -23,6 +25,7 @@ cd "$ROOT"
 
 STRATEGIES="${STRATEGIES:-locking redis}"
 RUNS="${RUNS:-3}"
+RUN_OFFSET="${RUN_OFFSET:-0}"
 PROJECT="${PROJECT:-crs-e1x}"
 K6_IMAGE="${K6_IMAGE:-grafana/k6:1.0.0}"
 STUDENTS=1000
@@ -57,9 +60,10 @@ run_k6() { # $1 = strategy, $2 = summary file name (inside $RAW)
 trap '"${COMPOSE[@]}" down -v >/dev/null 2>&1 || true' EXIT
 
 "${COMPOSE[@]}" build app
-for run in $(seq 1 "$RUNS"); do
+for i in $(seq 1 "$RUNS"); do
+  run=$((i + RUN_OFFSET))
   for s in $STRATEGIES; do
-    echo "=== E1 $s run $run / $RUNS"
+    echo "=== E1 $s run $run ($i / $RUNS)"
     "${COMPOSE[@]}" down -v >/dev/null 2>&1
     "${COMPOSE[@]}" up -d --wait postgres redis >/dev/null
     STRATEGY="$s" "${COMPOSE[@]}" up -d --force-recreate app >/dev/null
