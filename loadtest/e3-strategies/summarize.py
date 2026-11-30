@@ -14,7 +14,8 @@ import sys
 COLUMNS = [
     "profile", "strategy", "run", "position_in_round", "vus", "rate", "duration_s", "sections", "hot", "capacity",
     "registers", "drops", "ops_per_s", "enrolled_per_s", "k6_http_reqs_per_s",
-    "register_avg_ms", "register_p50_ms", "register_p95_ms", "register_p99_ms", "drop_p95_ms",
+    "register_avg_ms", "register_p50_ms", "register_p95_ms", "register_p99_ms",
+    "granted_p50_ms", "granted_p95_ms", "granted_p99_ms", "drop_p95_ms",
     "enrolled", "full", "already_enrolled", "errors",
     "lock_waits_mean", "lock_waits_max", "max_rows_over_capacity_seen",
     "final_over_enrolled_sections", "final_counter_mismatch_sections", "final_enrollment_rows",
@@ -76,6 +77,9 @@ def main():
         "register_p50_ms": round(stat(metrics, "register_ms", "med"), 2),
         "register_p95_ms": round(stat(metrics, "register_ms", "p(95)"), 2),
         "register_p99_ms": round(stat(metrics, "register_ms", "p(99)"), 2),
+        "granted_p50_ms": round(stat(metrics, "register_granted_ms", "med"), 2),
+        "granted_p95_ms": round(stat(metrics, "register_granted_ms", "p(95)"), 2),
+        "granted_p99_ms": round(stat(metrics, "register_granted_ms", "p(99)"), 2),
         "drop_p95_ms": round(stat(metrics, "drop_ms", "p(95)"), 2),
         "enrolled": int(stat(metrics, "e3_enrolled", "count")),
         "full": int(stat(metrics, "e3_full", "count")),
@@ -97,7 +101,7 @@ def main():
             w.writeheader()
         w.writerow(row)
     print(
-        f"  {a.strategy:8s} round {a.run} pos {a.position}: {row['ops_per_s']} ops/s ({row['enrolled_per_s']} seats granted/s), register p95 {row['register_p95_ms']} ms, "
+        f"  {a.strategy:8s} round {a.run} pos {a.position}: {row['ops_per_s']} ops/s ({row['enrolled_per_s']} seats granted/s), register p95 {row['register_p95_ms']} ms (granted p95 {row['granted_p95_ms']} ms), "
         f"errors {row['errors']}, max over capacity seen {row['max_rows_over_capacity_seen']}, "
         f"lock waits mean {row['lock_waits_mean']}"
     )

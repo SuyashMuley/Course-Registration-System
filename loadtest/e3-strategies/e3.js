@@ -44,6 +44,7 @@ const alreadyEnrolled = new Counter('e3_already_enrolled');
 const dropNotEnrolled = new Counter('e3_drop_not_enrolled');
 const errors = new Counter('e3_errors'); // 5xx, 404, timeouts, unreadable answers
 const registerMs = new Trend('register_ms', true);
+const grantedMs = new Trend('register_granted_ms', true); // latency of registrations that GRANTED a seat
 const dropMs = new Trend('drop_ms', true);
 
 // 409 (full / already enrolled / not enrolled) is a correct answer, not a failure.
@@ -116,6 +117,7 @@ export default function () {
   let holdsSeat = false;
   if (reg.status === 200 && regStatus === 'enrolled') {
     enrolled.add(1);
+    grantedMs.add(reg.timings.duration);
     holdsSeat = true;
   } else if (reg.status === 409 && regStatus === 'full') {
     full.add(1);

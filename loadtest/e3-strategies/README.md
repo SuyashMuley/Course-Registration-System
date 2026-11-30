@@ -85,7 +85,8 @@ Raw output (`results/raw/`, k6 text, JSON and samples) is git-ignored. Commit on
 | `position_in_round` | 1 to 4: where this strategy ran within its round. Check that no strategy is always fast or slow in the same position. |
 | `enrolled_per_s` | **seats actually granted per second.** The fairest throughput number. |
 | `ops_per_s` | all register + drop requests per second, **including early "full" rejections**. Do not compare strategies on this alone: the Redis strategy turns most requests away cheaply, which inflates it. |
-| `register_p50/p95/p99_ms` | latency of the register request |
+| `register_p50/p95/p99_ms` | latency of **every** register request, including cheap early "full" answers |
+| `granted_p50/p95/p99_ms` | latency of the register requests that **granted a seat**. The fair latency comparison: for redis the all-requests numbers are dominated by early rejections. |
 | `lock_waits_mean/max` | Postgres sessions blocked on a lock, sampled every 0.5 s. Sampling itself adds a little load, and it is the same for every strategy. |
 | `max_rows_over_capacity_seen` | **the correctness number.** The worst over-enrollment seen at any sample during the run. Must be 0 for atomic, locking and redis. |
 | `final_over_enrolled_sections`, `final_counter_mismatch_sections` | state at the end of the run. The drops in the loop repair naive's over-enrollment, so these can read 0 even for naive; rely on `max_rows_over_capacity_seen`. |
@@ -97,4 +98,5 @@ Raw output (`results/raw/`, k6 text, JSON and samples) is git-ignored. Commit on
 - The sampler runs a query every 0.5 s; naive's over-enrollment can occur and be repaired between two samples, so `max_rows_over_capacity_seen` is a lower bound.
 - Naive is not expected to be slower than the correct strategies; its problem is correctness, not speed.
 - Because the database is recreated for every run, schema changes in `migrations/` are picked up automatically.
+- `results/e3_hot_rotated_no_granted_latency.csv` is the second hot run (rotated order, fresh database) made before the granted-latency columns existed. Its numbers are valid but lack those columns.
 - `results/e3_hot_fixed_order_drift.csv` is the first hot run, made before the order rotation and fresh database were added. Every strategy slowed down round after round in it. Keep it as the evidence for why the protocol changed, not as a result.

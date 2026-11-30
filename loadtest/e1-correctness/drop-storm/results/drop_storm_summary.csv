@@ -1,0 +1,13 @@
+strategy,run,capacity,waitlist,late,leavers,drops_ok,late_attempts,late_full,late_enrolled_api,leaves_ok,leaves_too_late,counter,enrollment_rows,promoted,still_waiting,late_enrolled_db,holders_still_enrolled,order_violation,both_lists,k6_exit,verdict,failed_checks
+atomic,1,20,60,200,10,20,93021,93021,0,9,1,20,20,20,31,0,0,0,0,0,PASS,
+locking,1,20,60,200,10,20,92323,92323,0,9,1,20,20,20,31,0,0,0,0,0,PASS,
+redis,1,20,60,200,10,20,92288,92288,0,9,1,20,20,20,31,0,0,0,0,0,PASS,
+naive,1,20,60,200,10,20,93123,92923,200,10,0,200,200,0,50,200,0,0,0,99,FAIL,section not refilled (200 of 20 seats taken); 200 late student(s) jumped the waitlist
+atomic,2,20,60,200,10,20,92712,92712,0,9,1,20,20,20,31,0,0,0,0,0,PASS,
+locking,2,20,60,200,10,20,92413,92413,0,9,1,20,20,20,31,0,0,0,0,0,PASS,
+redis,2,20,60,200,10,20,92709,92709,0,10,0,20,20,20,30,0,0,0,0,0,PASS,
+naive,2,20,60,200,10,20,93314,93190,124,10,0,124,124,0,50,124,0,0,0,99,FAIL,section not refilled (124 of 20 seats taken); 124 late student(s) jumped the waitlist
+atomic,3,20,60,200,10,20,92682,92682,0,10,0,20,20,20,30,0,0,0,0,0,PASS,
+locking,3,20,60,200,10,20,92721,92721,0,7,3,20,20,20,33,0,0,0,0,0,PASS,
+redis,3,20,60,200,10,20,92244,92244,0,9,1,20,20,20,31,0,0,0,0,0,PASS,
+naive,3,20,60,200,10,20,93202,93005,197,10,0,197,197,0,50,197,0,0,0,99,FAIL,section not refilled (197 of 20 seats taken); 197 late student(s) jumped the waitlist

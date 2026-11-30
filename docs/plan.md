@@ -35,28 +35,28 @@ Orders 1–5 are done and merged as of Nov 22. Remaining before submission: the 
 
 | File | Owner |
 |---|---|
-| `internal/strategy/locking.go` | Suyash. Done (Nov 30), tests pass against Postgres; PR to open. |
-| Waitlist backend in `internal/waitlist/`: join, leave, position, promote-next in the drop transaction (the schema is already in `migrations/001_init.sql`). Suyash wires the routes into `internal/api/` and calls the promotion from the drop path, in a small PR. | Sameep (backend), Suyash (wiring) |
-| `internal/metrics/metrics.go` (real Prometheus metrics and `/metrics`) | Sameep |
-| `observability/prometheus.yml`, first Grafana dashboard | Sameep |
-| AWS Budgets alarm; trial launch of RDS and ElastiCache | Santosh |
+| `internal/strategy/locking.go` | Suyash. Done (Nov 30), tests pass against Postgres. On branch `dev_suyash`; PR to merge. |
+| Waitlist backend in `internal/waitlist/`: join, leave, position, promote-next in the drop transaction (the schema is already in `migrations/001_init.sql`). Suyash wires the routes into `internal/api/` and calls the promotion from the drop path, in a small PR. | Sameep (backend), Suyash (wiring). **Done and merged (PR #9, Nov 28):** backend, API routes, promote-on-drop, tests. |
+| `internal/metrics/metrics.go` (real Prometheus metrics and `/metrics`) | Sameep. Written on `samsaw/feat/metrics` (Nov 27); **not merged**. The branch predates the waitlist merge, so it needs `main` merged in first. |
+| `observability/prometheus.yml`, first Grafana dashboard | Sameep. Not in the repo yet. |
+| AWS Budgets alarm; trial launch of RDS and ElastiCache | Santosh. No commits since Nov 22 (Learner Lab check only). |
 
 ### Week of Nov 30–Dec 6: deploy to AWS, multiple instances
 
 | File | Owner |
 |---|---|
-| `infra/terraform/` (VPC, ALB, EC2, RDS Multi-AZ, ElastiCache, SNS) | Santosh |
-| `internal/strategy/redis.go` (admission filter; the Redis client and config live in this package) | Suyash. Done (Nov 30), tests pass (unit tests with miniredis, integration against Postgres); PR to open. Needs Redis in `docker-compose.yml` (Santosh) to run end to end. |
+| `infra/terraform/` (VPC, ALB, EC2, RDS Multi-AZ, ElastiCache, SNS) | Santosh. Not started in the repo; this blocks E2, E5, and the AWS runs of E1 and E3. |
+| `internal/strategy/redis.go` (admission filter; the Redis client and config live in this package) | Suyash. Done (Nov 30), tests pass (unit tests with miniredis, integration against Postgres). On branch `dev_suyash`; PR to merge. Redis for local runs comes from `loadtest/e3-strategies/docker-compose.redis.yml`, so Santosh's compose file is not blocking. |
 | `loadtest/e2-scaling/` | Santosh |
-| `loadtest/e3-strategies/` | Suyash. Written and smoke-tested (Nov 30): `run.sh` runs all four strategies, interleaved, and writes `results/e3_summary.csv`. The real runs (3 per strategy, 30 s) are still to do; PR to open. |
-| `observability/alerts/`, `observability/invariant-checker/` (enrollment, waitlist cap, order) | Sameep |
+| `loadtest/e3-strategies/` | Suyash. **Done on a laptop (Nov 30):** hot and spread profiles, 4 rounds each, rotating order, fresh Postgres per run, results in `results/e3_summary.csv` (also in proposal Section 6). Still to do: rerun on AWS, open-loop latency. |
+| `observability/alerts/`, `observability/invariant-checker/` (enrollment, waitlist cap, order) | Sameep. Not started in the repo. |
 | Prometheus EC2 service discovery config | Sameep |
 
 ### Week of Dec 7–13: experiments and failures (Phase 1), then design Phase 2 if time allows
 
 | File | Owner |
 |---|---|
-| `loadtest/e4-spike/`, `e5-failure/`, `e6-caching/` | Sameep |
+| `loadtest/e4-spike/`, `e5-failure/`, `e6-caching/` | Sameep. (Suyash can contribute the Redis-kill script for E5.) |
 | Phase 2 only, after E1–E6 are done: `infra/terraform/` second region (us-west-2); `loadtest/e7-multiregion/` (direct vs. forwarded writes, cross-region latency, stale reads; no read replica, the Learner Lab blocks it) | Santosh |
 | `analysis/` plots for all experiments | Sameep |
 | Optional SQS variant (E4 stretch) | Whoever finishes first |
@@ -66,6 +66,15 @@ Orders 1–5 are done and merged as of Nov 22. Remaining before submission: the 
 | File | Owner |
 |---|---|
 | `docs/` final report, graphs, demo | All, each writing their own sections |
+
+### Extra work done outside the original plan (Suyash)
+
+| Item | Status |
+|---|---|
+| E1 for the locking and redis strategies: `loadtest/e1-correctness/run-strategies.sh` (new file in Santosh's directory, needs his review), rows added to `results/e1_summary.csv` | Done (Nov 30), 3 runs each |
+| GitHub Actions workflow `.github/workflows/ci.yml` (gofmt, vet, build, all tests with a Postgres service) | Written, not yet run on GitHub. Uses `go-version-file: go.mod`; check the first run. |
+| E1 drop storm and waitlist-order check over HTTP: `loadtest/e1-correctness/drop-storm/` (new folder; `CODEOWNERS` gives it to Suyash) | **Done (Nov 30), 3 runs per strategy:** atomic, locking, and redis passed 9 of 9; naive failed 3 of 3, as expected. Results in `results/drop_storm_summary.csv`. Rerun on AWS pending. |
+| Circuit breaker for the Redis strategy (for the E5 Redis-kill test) | Not started |
 
 ## Git order (to avoid conflicts)
 
