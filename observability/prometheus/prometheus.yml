@@ -1,0 +1,17 @@
+# Prometheus config for the local stack (observability/docker-compose.yml).
+# Owner: Sameep. On AWS, EC2 service discovery replaces static_configs (next PR).
+
+global:
+  # Short interval: load tests last minutes, so 15 s would leave too few points.
+  scrape_interval: 5s
+  evaluation_interval: 5s
+
+scrape_configs:
+  - job_name: crs-app
+    metrics_path: /metrics
+    static_configs:
+      - targets: ["app:8080"]
+
+  - job_name: prometheus
+    static_configs:
+      - targets: ["localhost:9090"]
