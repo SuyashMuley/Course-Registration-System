@@ -842,6 +842,340 @@
     },
     {
       "type": "row",
+      "title": "Waitlist",
+      "id": 33,
+      "collapsed": false,
+      "gridPos": {
+        "h": 1,
+        "w": 24,
+        "x": 0,
+        "y": 30
+      },
+      "panels": []
+    },
+    {
+      "type": "timeseries",
+      "title": "Waitlist operations / s by outcome",
+      "id": 34,
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "description": "join, leave, position and info calls by outcome. join waitlist_full = the line is at waitlist_cap; join seats_available = the section was not full, so the student should register instead.",
+      "gridPos": {
+        "h": 8,
+        "w": 8,
+        "x": 0,
+        "y": 31
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "ops",
+          "min": 0,
+          "custom": {
+            "lineWidth": 2,
+            "fillOpacity": 10,
+            "showPoints": "never",
+            "stacking": {
+              "mode": "none"
+            }
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "bottom",
+          "calcs": [
+            "mean",
+            "max",
+            "lastNotNull"
+          ]
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "refId": "A",
+          "expr": "sum by (op, outcome) (rate(crs_waitlist_operations_total{instance=~\"$instance\"}[$__rate_interval]))",
+          "legendFormat": "{{op}} {{outcome}}"
+        }
+      ]
+    },
+    {
+      "type": "timeseries",
+      "title": "Students waitlisted",
+      "id": 35,
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "description": "Students on any waitlist, read from Postgres on each scrape. Every instance reports the same database-wide number, so this takes max(), not sum().",
+      "gridPos": {
+        "h": 8,
+        "w": 8,
+        "x": 8,
+        "y": 31
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "min": 0,
+          "custom": {
+            "lineWidth": 2,
+            "fillOpacity": 10,
+            "showPoints": "never",
+            "stacking": {
+              "mode": "none"
+            }
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "bottom",
+          "calcs": [
+            "mean",
+            "max",
+            "lastNotNull"
+          ]
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "refId": "A",
+          "expr": "max(crs_waitlist_entries{instance=~\"$instance\"})",
+          "legendFormat": "waitlisted"
+        }
+      ]
+    },
+    {
+      "type": "timeseries",
+      "title": "Promotions / s",
+      "id": 36,
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "description": "Students moved from the waitlist into a freed seat by a drop. Counted only after the drop's transaction commits. The naive strategy never promotes.",
+      "gridPos": {
+        "h": 8,
+        "w": 8,
+        "x": 16,
+        "y": 31
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "ops",
+          "min": 0,
+          "custom": {
+            "lineWidth": 2,
+            "fillOpacity": 10,
+            "showPoints": "never",
+            "stacking": {
+              "mode": "none"
+            }
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "bottom",
+          "calcs": [
+            "mean",
+            "max",
+            "lastNotNull"
+          ]
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "refId": "A",
+          "expr": "sum by (strategy) (rate(crs_waitlist_promotions_total{instance=~\"$instance\"}[$__rate_interval]))",
+          "legendFormat": "{{strategy}}"
+        }
+      ]
+    },
+    {
+      "type": "timeseries",
+      "title": "Time waited before promotion (p50 / p95 / p99)",
+      "id": 37,
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "description": "How long promoted students had been on the waitlist, from joining to getting the seat, measured on the database clock.",
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 39
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s",
+          "min": 0,
+          "custom": {
+            "lineWidth": 2,
+            "fillOpacity": 10,
+            "showPoints": "never",
+            "stacking": {
+              "mode": "none"
+            }
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "bottom",
+          "calcs": [
+            "mean",
+            "max",
+            "lastNotNull"
+          ]
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "refId": "A",
+          "expr": "histogram_quantile(0.5, sum by (le) (rate(crs_waitlist_promotion_wait_seconds_bucket{instance=~\"$instance\"}[$__rate_interval])))",
+          "legendFormat": "p50"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "refId": "B",
+          "expr": "histogram_quantile(0.95, sum by (le) (rate(crs_waitlist_promotion_wait_seconds_bucket{instance=~\"$instance\"}[$__rate_interval])))",
+          "legendFormat": "p95"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "refId": "C",
+          "expr": "histogram_quantile(0.99, sum by (le) (rate(crs_waitlist_promotion_wait_seconds_bucket{instance=~\"$instance\"}[$__rate_interval])))",
+          "legendFormat": "p99"
+        }
+      ]
+    },
+    {
+      "type": "timeseries",
+      "title": "Waitlist operation latency (p50 / p95 / p99)",
+      "id": 38,
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "description": "Time in the waitlist store (database work only). join locks the section row, so it queues behind registrations and drops for the same section.",
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 39
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s",
+          "min": 0,
+          "custom": {
+            "lineWidth": 2,
+            "fillOpacity": 10,
+            "showPoints": "never",
+            "stacking": {
+              "mode": "none"
+            }
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "bottom",
+          "calcs": [
+            "mean",
+            "max",
+            "lastNotNull"
+          ]
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "refId": "A",
+          "expr": "histogram_quantile(0.5, sum by (le, op) (rate(crs_waitlist_operation_duration_seconds_bucket{instance=~\"$instance\"}[$__rate_interval])))",
+          "legendFormat": "{{op}} p50"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "refId": "B",
+          "expr": "histogram_quantile(0.95, sum by (le, op) (rate(crs_waitlist_operation_duration_seconds_bucket{instance=~\"$instance\"}[$__rate_interval])))",
+          "legendFormat": "{{op}} p95"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "refId": "C",
+          "expr": "histogram_quantile(0.99, sum by (le, op) (rate(crs_waitlist_operation_duration_seconds_bucket{instance=~\"$instance\"}[$__rate_interval])))",
+          "legendFormat": "{{op}} p99"
+        }
+      ]
+    },
+    {
+      "type": "row",
       "title": "Database connection pool",
       "id": 16,
       "collapsed": false,
@@ -849,7 +1183,7 @@
         "h": 1,
         "w": 24,
         "x": 0,
-        "y": 30
+        "y": 47
       },
       "panels": []
     },
@@ -866,7 +1200,7 @@
         "h": 8,
         "w": 8,
         "x": 0,
-        "y": 31
+        "y": 48
       },
       "fieldConfig": {
         "defaults": {
@@ -950,7 +1284,7 @@
         "h": 8,
         "w": 8,
         "x": 8,
-        "y": 31
+        "y": 48
       },
       "fieldConfig": {
         "defaults": {
@@ -1007,7 +1341,7 @@
         "h": 8,
         "w": 8,
         "x": 16,
-        "y": 31
+        "y": 48
       },
       "fieldConfig": {
         "defaults": {
@@ -1060,7 +1394,7 @@
         "h": 1,
         "w": 24,
         "x": 0,
-        "y": 39
+        "y": 56
       },
       "panels": []
     },
@@ -1077,7 +1411,7 @@
         "h": 8,
         "w": 12,
         "x": 0,
-        "y": 40
+        "y": 57
       },
       "fieldConfig": {
         "defaults": {
@@ -1134,7 +1468,7 @@
         "h": 8,
         "w": 12,
         "x": 12,
-        "y": 40
+        "y": 57
       },
       "fieldConfig": {
         "defaults": {
@@ -1206,7 +1540,7 @@
         "h": 1,
         "w": 24,
         "x": 0,
-        "y": 48
+        "y": 65
       },
       "panels": []
     },
@@ -1223,7 +1557,7 @@
         "h": 8,
         "w": 8,
         "x": 0,
-        "y": 49
+        "y": 66
       },
       "fieldConfig": {
         "defaults": {
@@ -1280,7 +1614,7 @@
         "h": 8,
         "w": 8,
         "x": 8,
-        "y": 49
+        "y": 66
       },
       "fieldConfig": {
         "defaults": {
@@ -1337,7 +1671,7 @@
         "h": 8,
         "w": 8,
         "x": 16,
-        "y": 49
+        "y": 66
       },
       "fieldConfig": {
         "defaults": {
@@ -1394,7 +1728,7 @@
         "h": 8,
         "w": 12,
         "x": 0,
-        "y": 57
+        "y": 74
       },
       "fieldConfig": {
         "defaults": {
@@ -1470,7 +1804,7 @@
         "h": 8,
         "w": 12,
         "x": 12,
-        "y": 57
+        "y": 74
       },
       "fieldConfig": {
         "defaults": {
@@ -1524,7 +1858,7 @@
         "h": 1,
         "w": 24,
         "x": 0,
-        "y": 66
+        "y": 83
       },
       "panels": []
     },
@@ -1541,7 +1875,7 @@
         "h": 8,
         "w": 8,
         "x": 0,
-        "y": 67
+        "y": 84
       },
       "fieldConfig": {
         "defaults": {
@@ -1598,7 +1932,7 @@
         "h": 8,
         "w": 8,
         "x": 8,
-        "y": 67
+        "y": 84
       },
       "fieldConfig": {
         "defaults": {
@@ -1655,7 +1989,7 @@
         "h": 8,
         "w": 8,
         "x": 16,
-        "y": 67
+        "y": 84
       },
       "fieldConfig": {
         "defaults": {

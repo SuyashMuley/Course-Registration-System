@@ -12,11 +12,18 @@
 // (Join, PromoteNext) first locks the section row with SELECT ... FOR UPDATE. Seat claims
 // in the atomic strategy update the same row, so they are serialized with joins and
 // promotions for that section. Leave only deletes its own row and needs no section lock.
+//
+// Metrics: PromoteNext runs inside the caller's transaction, so it cannot know whether its
+// promotions will commit. A caller that wants to count them puts a Recorder in the context
+// (WithRecorder) and reads it after the transaction commits; internal/metrics does this
+// around every Drop.
 package waitlist
 
 import (
 	"context"
 	"errors"
+	"sync"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
@@ -174,13 +181,16 @@ func PromoteNext(ctx context.Context, tx pgx.Tx, sectionID int64) ([]int64, erro
 			return promoted, err
 		}
 
+		// waited is measured on the database clock, the same clock that set joined_at.
 		var rowID, studentID int64
+		var waited float64
 		err = tx.QueryRow(ctx, `
-			SELECT id, student_id FROM waitlist
+			SELECT id, student_id, EXTRACT(EPOCH FROM clock_timestamp() - joined_at)::float8
+			  FROM waitlist
 			 WHERE section_id = $1
 			 ORDER BY joined_at, id
 			 LIMIT 1`, sectionID,
-		).Scan(&rowID, &studentID)
+		).Scan(&rowID, &studentID, &waited)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return promoted, nil // nobody waiting
 		}
@@ -213,7 +223,53 @@ func PromoteNext(ctx context.Context, tx pgx.Tx, sectionID int64) ([]int64, erro
 			return promoted, err
 		}
 		promoted = append(promoted, studentID)
+		if rec := RecorderFrom(ctx); rec != nil {
+			rec.Add(Promotion{SectionID: sectionID, StudentID: studentID,
+				Waited: time.Duration(waited * float64(time.Second))})
+		}
 	}
+}
+
+// Promotion is one student moved from the waitlist into a seat.
+type Promotion struct {
+	SectionID int64
+	StudentID int64
+	Waited    time.Duration // from joining the waitlist to promotion
+}
+
+// Recorder collects the promotions made under one context. The promotions are only real
+// once the caller's transaction commits; on rollback the caller discards the Recorder.
+type Recorder struct {
+	mu   sync.Mutex
+	list []Promotion
+}
+
+type recorderKey struct{}
+
+// WithRecorder returns a context that records promotions made under it.
+func WithRecorder(ctx context.Context) (context.Context, *Recorder) {
+	r := &Recorder{}
+	return context.WithValue(ctx, recorderKey{}, r), r
+}
+
+// RecorderFrom returns the context's Recorder, or nil if it has none.
+func RecorderFrom(ctx context.Context) *Recorder {
+	r, _ := ctx.Value(recorderKey{}).(*Recorder)
+	return r
+}
+
+// Add records a promotion. PromoteNext calls it; it is exported for tests of callers.
+func (r *Recorder) Add(p Promotion) {
+	r.mu.Lock()
+	r.list = append(r.list, p)
+	r.mu.Unlock()
+}
+
+// Promotions returns the recorded promotions in promotion order.
+func (r *Recorder) Promotions() []Promotion {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return append([]Promotion(nil), r.list...)
 }
 
 func mapPgError(err error) error {
