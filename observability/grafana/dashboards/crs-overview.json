@@ -1053,6 +1053,470 @@
     },
     {
       "type": "row",
+      "title": "Health",
+      "id": 24,
+      "collapsed": false,
+      "gridPos": {
+        "h": 1,
+        "w": 24,
+        "x": 0,
+        "y": 39
+      },
+      "panels": []
+    },
+    {
+      "type": "timeseries",
+      "title": "Readiness checks (/readyz) by status",
+      "id": 25,
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "description": "Responses to GET /readyz, which pings the database (2 s limit). 503 = this instance cannot reach Postgres and a load balancer would take it out of rotation (E5). Counts only when something probes /readyz: the ALB on AWS, the readiness-probe container locally. /healthz (liveness) stays 200 during a database outage.",
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 40
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "reqps",
+          "custom": {
+            "lineWidth": 2,
+            "fillOpacity": 10,
+            "showPoints": "never",
+            "stacking": {
+              "mode": "none"
+            }
+          },
+          "min": 0
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "bottom",
+          "calcs": [
+            "mean",
+            "max",
+            "lastNotNull"
+          ]
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "refId": "A",
+          "expr": "sum by (code) (rate(crs_http_requests_total{instance=~\"$instance\",route=\"/readyz\"}[$__rate_interval]))",
+          "legendFormat": "{{code}}"
+        }
+      ]
+    },
+    {
+      "type": "state-timeline",
+      "title": "Database reachable (from /readyz)",
+      "id": 26,
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "description": "Red while /readyz is answering 503 (database unreachable). No data until /readyz has been probed at least once.",
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 40
+      },
+      "fieldConfig": {
+        "defaults": {
+          "mappings": [
+            {
+              "type": "value",
+              "options": {
+                "0": {
+                  "text": "Reachable",
+                  "color": "green",
+                  "index": 0
+                },
+                "1": {
+                  "text": "Unreachable",
+                  "color": "red",
+                  "index": 1
+                }
+              }
+            }
+          ],
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "red",
+                "value": 1
+              }
+            ]
+          },
+          "color": {
+            "mode": "thresholds"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "showValue": "never",
+        "mergeValues": true,
+        "rowHeight": 0.8,
+        "legend": {
+          "showLegend": false
+        },
+        "tooltip": {
+          "mode": "single"
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "refId": "A",
+          "expr": "sum(rate(crs_http_requests_total{instance=~\"$instance\",route=\"/readyz\",code=\"503\"}[$__rate_interval])) > bool 0",
+          "legendFormat": "database"
+        }
+      ]
+    },
+    {
+      "type": "row",
+      "title": "Redis admission filter (STRATEGY=redis only)",
+      "id": 27,
+      "collapsed": false,
+      "gridPos": {
+        "h": 1,
+        "w": 24,
+        "x": 0,
+        "y": 48
+      },
+      "panels": []
+    },
+    {
+      "type": "timeseries",
+      "title": "Register calls answered by Redis alone",
+      "id": 28,
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "description": "Share of register calls Redis rejected as full without asking Postgres: the load the admission filter keeps off the database (E3). Redis can only say no; every call it lets through is decided by Postgres.",
+      "gridPos": {
+        "h": 8,
+        "w": 8,
+        "x": 0,
+        "y": 49
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percentunit",
+          "custom": {
+            "lineWidth": 2,
+            "fillOpacity": 10,
+            "showPoints": "never",
+            "stacking": {
+              "mode": "none"
+            }
+          },
+          "min": 0
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "bottom",
+          "calcs": [
+            "mean",
+            "max",
+            "lastNotNull"
+          ]
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "refId": "A",
+          "expr": "sum(rate(crs_strategy_events_total{instance=~\"$instance\",strategy=\"redis\",event=\"early_rejections\"}[$__rate_interval])) / clamp_min(sum(rate(crs_strategy_events_total{instance=~\"$instance\",strategy=\"redis\",event=~\"early_rejections|passed_to_postgres\"}[$__rate_interval])), 1e-9)",
+          "legendFormat": "answered by Redis"
+        }
+      ]
+    },
+    {
+      "type": "timeseries",
+      "title": "Admission decisions / s",
+      "id": 29,
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "description": "early_rejections: answered \"full\" by Redis. passed_to_postgres: sent on to Postgres, which decides (ok, full, ...).",
+      "gridPos": {
+        "h": 8,
+        "w": 8,
+        "x": 8,
+        "y": 49
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "ops",
+          "custom": {
+            "lineWidth": 2,
+            "fillOpacity": 10,
+            "showPoints": "never",
+            "stacking": {
+              "mode": "none"
+            }
+          },
+          "min": 0
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "bottom",
+          "calcs": [
+            "mean",
+            "max",
+            "lastNotNull"
+          ]
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "refId": "A",
+          "expr": "sum by (event) (rate(crs_strategy_events_total{instance=~\"$instance\",strategy=\"redis\",event=~\"early_rejections|passed_to_postgres\"}[$__rate_interval]))",
+          "legendFormat": "{{event}}"
+        }
+      ]
+    },
+    {
+      "type": "timeseries",
+      "title": "Redis errors and skipped calls / s",
+      "id": 30,
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "description": "redis_errors: Redis calls that failed; the request failed open to Postgres. breaker_skipped: calls not attempted because the circuit breaker was open, so the request went straight to Postgres without waiting on Redis (E5).",
+      "gridPos": {
+        "h": 8,
+        "w": 8,
+        "x": 16,
+        "y": 49
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "ops",
+          "custom": {
+            "lineWidth": 2,
+            "fillOpacity": 10,
+            "showPoints": "never",
+            "stacking": {
+              "mode": "none"
+            }
+          },
+          "min": 0
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "bottom",
+          "calcs": [
+            "mean",
+            "max",
+            "lastNotNull"
+          ]
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "refId": "A",
+          "expr": "sum by (event) (rate(crs_strategy_events_total{instance=~\"$instance\",strategy=\"redis\",event=~\"redis_errors|breaker_skipped\"}[$__rate_interval]))",
+          "legendFormat": "{{event}}"
+        }
+      ]
+    },
+    {
+      "type": "state-timeline",
+      "title": "Circuit breaker",
+      "id": 31,
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "description": "Red while the breaker is open (Redis skipped for the cooldown, REDIS_BREAKER_COOLDOWN, default 5 s). Derived from skipped calls, so it only shows open while register traffic is arriving.",
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 57
+      },
+      "fieldConfig": {
+        "defaults": {
+          "mappings": [
+            {
+              "type": "value",
+              "options": {
+                "0": {
+                  "text": "Closed",
+                  "color": "green",
+                  "index": 0
+                },
+                "1": {
+                  "text": "Open",
+                  "color": "red",
+                  "index": 1
+                }
+              }
+            }
+          ],
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "red",
+                "value": 1
+              }
+            ]
+          },
+          "color": {
+            "mode": "thresholds"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "showValue": "never",
+        "mergeValues": true,
+        "rowHeight": 0.8,
+        "legend": {
+          "showLegend": false
+        },
+        "tooltip": {
+          "mode": "single"
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "refId": "A",
+          "expr": "sum(rate(crs_strategy_events_total{instance=~\"$instance\",strategy=\"redis\",event=\"breaker_skipped\"}[$__rate_interval])) > bool 0",
+          "legendFormat": "breaker"
+        }
+      ]
+    },
+    {
+      "type": "timeseries",
+      "title": "Breaker opens and counter reloads",
+      "id": 32,
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "description": "breaker_opens: times the breaker opened after 5 Redis failures in a row (or a failed probe re-opened it). counter_loads: attempts to rebuild a seat counter from Postgres (TTL expiry, or an empty Redis after a restart). Failed attempts count too, so it spikes while Postgres is down: every register call retries the load.",
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 57
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "custom": {
+            "lineWidth": 1,
+            "fillOpacity": 80,
+            "showPoints": "never",
+            "stacking": {
+              "mode": "none"
+            },
+            "drawStyle": "bars"
+          },
+          "min": 0
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "bottom",
+          "calcs": [
+            "mean",
+            "max",
+            "lastNotNull"
+          ]
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "refId": "A",
+          "expr": "sum by (event) (increase(crs_strategy_events_total{instance=~\"$instance\",strategy=\"redis\",event=~\"breaker_opens|counter_loads\"}[$__rate_interval]))",
+          "legendFormat": "{{event}}"
+        }
+      ]
+    },
+    {
+      "type": "row",
       "title": "Runtime",
       "id": 20,
       "collapsed": false,
@@ -1060,7 +1524,7 @@
         "h": 1,
         "w": 24,
         "x": 0,
-        "y": 39
+        "y": 66
       },
       "panels": []
     },
@@ -1077,7 +1541,7 @@
         "h": 8,
         "w": 8,
         "x": 0,
-        "y": 40
+        "y": 67
       },
       "fieldConfig": {
         "defaults": {
@@ -1134,7 +1598,7 @@
         "h": 8,
         "w": 8,
         "x": 8,
-        "y": 40
+        "y": 67
       },
       "fieldConfig": {
         "defaults": {
@@ -1191,7 +1655,7 @@
         "h": 8,
         "w": 8,
         "x": 16,
-        "y": 40
+        "y": 67
       },
       "fieldConfig": {
         "defaults": {

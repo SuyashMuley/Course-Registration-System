@@ -1,6 +1,7 @@
-# Full local stack: Postgres + app (from deploy/docker) + Prometheus + Grafana.
+# Full local stack: Postgres + app (from deploy/docker) + Redis + Prometheus + Grafana.
 # Run from the repository root:
 #   docker compose -f observability/docker-compose.yml up -d --build
+#   STRATEGY=redis docker compose -f observability/docker-compose.yml up -d app   # switch strategy
 #
 #   App        http://localhost:8080
 #   Prometheus http://localhost:9090
@@ -8,11 +9,16 @@
 #
 # Owner: Sameep. The app and database are defined in deploy/docker/docker-compose.yml
 # (Santosh) and included here unchanged; same project name, so the same database volume.
+# Redis comes from loadtest/e3-strategies/docker-compose.redis.yml (Suyash), merged on top:
+# it adds the redis service and gives the app REDIS_URL. Redis always runs; the app only
+# uses it when STRATEGY=redis (default atomic).
 
 name: crs
 
 include:
-  - ../deploy/docker/docker-compose.yml
+  - path:
+      - ../deploy/docker/docker-compose.yml
+      - ../loadtest/e3-strategies/docker-compose.redis.yml
 
 services:
   prometheus:
@@ -46,6 +52,16 @@ services:
       - "3000:3000"
     depends_on:
       - prometheus
+
+  # Calls GET /readyz every 5 s, as an ALB health check would on AWS, so the dashboard's
+  # Health row has data locally. The app image is distroless (no shell or curl), so it
+  # cannot do this itself.
+  readiness-probe:
+    image: curlimages/curl:8.11.1
+    entrypoint: ["/bin/sh", "-c"]
+    command: ["while true; do curl -s -o /dev/null --max-time 3 http://app:8080/readyz; sleep 5; done"]
+    depends_on:
+      - app
 
 volumes:
   promdata:
