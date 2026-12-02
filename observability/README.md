@@ -28,14 +28,40 @@ Stop with `docker compose -f observability/docker-compose.yml down` (add `-v` to
 
 | Path | Contents |
 |---|---|
-| `docker-compose.yml` | Redis, Prometheus, Grafana and the readiness probe on top of the app stack |
+| `docker-compose.yml` | Redis, Prometheus, Grafana, the readiness probe and alert-log on top of the app stack |
 | `prometheus/prometheus.yml` | Scrape config (local, static target). EC2 service discovery for AWS comes next. |
-| `grafana/provisioning/` | Prometheus datasource (uid `prometheus`) and the dashboard folder; `alerting/` is for the alert rules |
+| `grafana/provisioning/` | Prometheus datasource (uid `prometheus`), the dashboard folder, and `alerting/` (alert rules, contact point, notification policy) |
+| `alert-log/server.py` | Prints each alert notification Grafana sends (local stand-in for SNS) |
 | `grafana/dashboards/crs-overview.json` | The overview dashboard |
 
 **CRS Overview** panels: headline stats (requests/s, p99 register latency, 5xx rate, seats claimed, pool in use, instances up); traffic (requests by route, responses by status, p50/p95/p99 by route, in-flight); seats (register and drop outcomes, strategy p99); waitlist (operations by outcome, students waitlisted, promotions/s, time waited before promotion, operation latency); database pool (connections, share of acquires that waited, mean wait); health (`/readyz` responses by status, database reachable); Redis admission filter, `STRATEGY=redis` only (share of register calls answered by Redis alone, early rejections vs. passed to Postgres, Redis errors and calls skipped by the circuit breaker, breaker open/closed, breaker opens and counter reloads); runtime (goroutines, memory, CPU). The `instance` dropdown filters to one or more app servers.
 
 To change the dashboard: edit it in Grafana, then **Export → Export as JSON** and replace `grafana/dashboards/crs-overview.json`. Changes made only in the UI are lost when the Grafana volume is deleted.
+
+## Alerts
+
+Grafana alert rules in `grafana/provisioning/alerting/rules.yml`, in the **Course Registration** folder (Alerting → Alert rules). They are provisioned from the file, so they are read-only in the UI: edit the YAML and restart Grafana (`docker compose -f observability/docker-compose.yml restart grafana`).
+
+| Alert | Fires when | For | Severity |
+|---|---|---|---|
+| App instance down | Prometheus cannot scrape an instance (`up == 0`), or there are no instances | 1 min | high |
+| Database unreachable | `/readyz` answers 503 on an instance | 1 min | high |
+| Redis unreachable (circuit breaker open) | The Redis breaker keeps skipping Redis (`STRATEGY=redis` only) | 1 min | medium |
+| High 5xx rate | More than 1% of an instance's requests return 5xx (`/readyz` excluded) | 2 min | high |
+| Slow registrations | p95 of `POST /register` above 500 ms, across instances | 5 min | high |
+| Database connection pool saturated | More than 90% of an instance's connections in use | 5 min | medium |
+
+Each alert's description says what it means and what to check first. Over-enrollment (critical) comes with the invariant checker. RDS, ElastiCache and cost alarms are CloudWatch and AWS Budgets (`infra/`).
+
+**Delivery.** Every alert goes to the `crs-alerts` contact point, which locally posts to the `alert-log` container. To watch alerts fire and resolve during an experiment:
+
+```sh
+docker compose -f observability/docker-compose.yml logs -f alert-log
+# FIRING   [high] Database unreachable: app:8080 cannot reach Postgres
+# RESOLVED [high] Database unreachable: app:8080 cannot reach Postgres
+```
+
+On AWS the same contact point will deliver to the SNS topic (email or chat webhook) once the topic exists.
 
 ## Metrics exposed by the service
 

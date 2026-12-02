@@ -1,0 +1,207 @@
+# Alert rules for the registration service (Grafana unified alerting, file provisioning).
+# Owner: Sameep. Rules are read-only in the UI; change them here and restart Grafana.
+#
+# Each rule: A = the PromQL query (instant), C = the threshold on A. One alert per series,
+# so per-instance rules fire separately for each app server. Severity is a label
+# (critical / high / medium) that the notification policy can route on.
+#
+# Thresholds follow docs/architecture.md (Alerts) and the proposal's target
+# (register p95 < 500 ms). Over-enrollment (critical) comes with the invariant checker.
+
+apiVersion: 1
+
+groups:
+  - orgId: 1
+    name: crs-availability
+    folder: Course Registration
+    interval: 10s
+    rules:
+      - uid: crs-instance-down
+        title: App instance down
+        condition: C
+        data:
+          - refId: A
+            relativeTimeRange: { from: 60, to: 0 }
+            datasourceUid: prometheus
+            model: { refId: A, instant: true, expr: 'up{job="crs-app"}' }
+          - refId: C
+            datasourceUid: __expr__
+            model:
+              refId: C
+              type: threshold
+              expression: A
+              conditions: [{ evaluator: { type: lt, params: [1] } }]
+        # No series at all means Prometheus has no app instance to scrape.
+        noDataState: Alerting
+        executionErrorState: Error
+        for: 1m
+        labels: { severity: high }
+        annotations:
+          summary: 'App instance {{ $labels.instance }} is down'
+          description: >-
+            Prometheus could not scrape {{ $labels.instance }} for 1 minute: the process
+            crashed, the container or EC2 instance stopped, or the network path is broken.
+            Check the app logs and the instance. Requests to other instances are unaffected
+            if the load balancer has taken it out of rotation.
+
+      - uid: crs-db-unreachable
+        title: Database unreachable
+        condition: C
+        data:
+          - refId: A
+            relativeTimeRange: { from: 60, to: 0 }
+            datasourceUid: prometheus
+            model:
+              refId: A
+              instant: true
+              expr: 'sum by (instance) (rate(crs_http_requests_total{route="/readyz",code="503"}[1m]))'
+          - refId: C
+            datasourceUid: __expr__
+            model:
+              refId: C
+              type: threshold
+              expression: A
+              conditions: [{ evaluator: { type: gt, params: [0] } }]
+        noDataState: OK
+        executionErrorState: Error
+        for: 1m
+        labels: { severity: high }
+        annotations:
+          summary: '{{ $labels.instance }} cannot reach Postgres'
+          description: >-
+            GET /readyz on {{ $labels.instance }} has been answering 503 for 1 minute: its
+            database ping fails. Registrations, drops and waitlist calls fail on this
+            instance. Check the RDS instance (or the local postgres container), a Multi-AZ
+            failover in progress (E5), and the connection limit.
+
+      - uid: crs-redis-unreachable
+        title: Redis unreachable (circuit breaker open)
+        condition: C
+        data:
+          - refId: A
+            relativeTimeRange: { from: 60, to: 0 }
+            datasourceUid: prometheus
+            model:
+              refId: A
+              instant: true
+              expr: 'sum by (instance) (rate(crs_strategy_events_total{strategy="redis",event="breaker_skipped"}[1m]))'
+          - refId: C
+            datasourceUid: __expr__
+            model:
+              refId: C
+              type: threshold
+              expression: A
+              conditions: [{ evaluator: { type: gt, params: [0] } }]
+        noDataState: OK
+        executionErrorState: Error
+        for: 1m
+        labels: { severity: medium }
+        annotations:
+          summary: 'Redis is being skipped on {{ $labels.instance }}'
+          description: >-
+            The Redis circuit breaker on {{ $labels.instance }} has stayed open for 1 minute,
+            so every register call goes straight to Postgres. Correctness is unaffected (Redis
+            can only say no), but the database loses its protection during a spike. Check
+            ElastiCache (or the local redis container). Only fires with STRATEGY=redis.
+
+  - orgId: 1
+    name: crs-performance
+    folder: Course Registration
+    interval: 30s
+    rules:
+      - uid: crs-5xx-rate
+        title: High 5xx rate
+        condition: C
+        data:
+          - refId: A
+            relativeTimeRange: { from: 120, to: 0 }
+            datasourceUid: prometheus
+            model:
+              refId: A
+              instant: true
+              # /readyz is left out: its 503s have their own alert (Database unreachable).
+              expr: >-
+                sum by (instance) (rate(crs_http_requests_total{route!="/readyz",code=~"5.."}[2m]))
+                / sum by (instance) (rate(crs_http_requests_total{route!="/readyz"}[2m]))
+          - refId: C
+            datasourceUid: __expr__
+            model:
+              refId: C
+              type: threshold
+              expression: A
+              conditions: [{ evaluator: { type: gt, params: [0.01] } }]
+        # No traffic is not an error.
+        noDataState: OK
+        executionErrorState: Error
+        for: 2m
+        labels: { severity: high }
+        annotations:
+          summary: '{{ humanizePercentage $values.A.Value }} of requests fail on {{ $labels.instance }}'
+          description: >-
+            More than 1% of requests on {{ $labels.instance }} have returned a 5xx for
+            2 minutes. "full", "already_enrolled" and other 4xx answers are not counted. Look
+            at "Responses / s by status code" and the app logs; a database or pool problem
+            is the usual cause.
+
+      - uid: crs-register-latency
+        title: Slow registrations (p95 above 500 ms)
+        condition: C
+        data:
+          - refId: A
+            relativeTimeRange: { from: 300, to: 0 }
+            datasourceUid: prometheus
+            model:
+              refId: A
+              instant: true
+              expr: >-
+                histogram_quantile(0.95, sum by (le)
+                (rate(crs_http_request_duration_seconds_bucket{route="/register"}[5m])))
+          - refId: C
+            datasourceUid: __expr__
+            model:
+              refId: C
+              type: threshold
+              expression: A
+              conditions: [{ evaluator: { type: gt, params: [0.5] } }]
+        noDataState: OK
+        executionErrorState: Error
+        for: 5m
+        labels: { severity: high }
+        annotations:
+          summary: 'Register p95 is {{ humanizeDuration $values.A.Value }} (target 500 ms)'
+          description: >-
+            The 95th percentile of POST /register latency, across all instances, has been
+            above 500 ms for 5 minutes. Check the connection pool panels (waiting for a
+            connection), "Seat operation p99 by strategy" (time in Postgres), and CPU.
+
+      - uid: crs-pool-saturated
+        title: Database connection pool saturated
+        condition: C
+        data:
+          - refId: A
+            relativeTimeRange: { from: 300, to: 0 }
+            datasourceUid: prometheus
+            model:
+              refId: A
+              instant: true
+              expr: >-
+                sum by (instance) (crs_db_pool_acquired_conns)
+                / sum by (instance) (crs_db_pool_max_conns)
+          - refId: C
+            datasourceUid: __expr__
+            model:
+              refId: C
+              type: threshold
+              expression: A
+              conditions: [{ evaluator: { type: gt, params: [0.9] } }]
+        noDataState: OK
+        executionErrorState: Error
+        for: 5m
+        labels: { severity: medium }
+        annotations:
+          summary: 'Connection pool on {{ $labels.instance }} is {{ humanizePercentage $values.A.Value }} in use'
+          description: >-
+            More than 90% of {{ $labels.instance }}'s database connections have been in use
+            for 5 minutes, so requests queue for a connection (E2's scaling
+            limit). Raising DB_MAX_CONNS only helps while instances x pool size stays under
+            Postgres max_connections.

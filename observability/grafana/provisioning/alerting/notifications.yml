@@ -1,0 +1,28 @@
+# Where alerts are sent. Owner: Sameep.
+#
+# Locally every alert goes to the alert-log container (observability/alert-log), which
+# prints each notification:
+#   docker compose -f observability/docker-compose.yml logs -f alert-log
+# On AWS the crs-alerts contact point will deliver to the SNS topic instead (email or a
+# chat webhook), once the topic exists in infra/terraform.
+
+apiVersion: 1
+
+contactPoints:
+  - orgId: 1
+    name: crs-alerts
+    receivers:
+      - uid: crs-alerts-local
+        type: webhook
+        settings:
+          url: http://alert-log:9099/
+          httpMethod: POST
+
+policies:
+  - orgId: 1
+    receiver: crs-alerts
+    group_by: [grafana_folder, alertname]
+    # Short waits so a failure injected in an experiment (E5) shows up within seconds.
+    group_wait: 10s
+    group_interval: 1m
+    repeat_interval: 4h

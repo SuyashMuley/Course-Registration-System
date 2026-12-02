@@ -6,6 +6,7 @@
 #   App        http://localhost:8080
 #   Prometheus http://localhost:9090
 #   Grafana    http://localhost:3000   (opens on the CRS Overview dashboard; admin / admin to edit)
+#   Alerts     docker compose -f observability/docker-compose.yml logs -f alert-log
 #
 # Owner: Sameep. The app and database are defined in deploy/docker/docker-compose.yml
 # (Santosh) and included here unchanged; same project name, so the same database volume.
@@ -52,6 +53,15 @@ services:
       - "3000:3000"
     depends_on:
       - prometheus
+      - alert-log
+
+  # Prints Grafana alert notifications (local stand-in for SNS):
+  #   docker compose -f observability/docker-compose.yml logs -f alert-log
+  alert-log:
+    image: python:3.12-alpine
+    command: ["python", "-u", "/app/server.py"]
+    volumes:
+      - ./alert-log:/app:ro
 
   # Calls GET /readyz every 5 s, as an ALB health check would on AWS, so the dashboard's
   # Health row has data locally. The app image is distroless (no shell or curl), so it
