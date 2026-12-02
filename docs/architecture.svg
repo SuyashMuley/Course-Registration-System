@@ -64,7 +64,7 @@
   <!-- data layer -->
   <rect class="ap" x="40" y="400" width="240" height="70" rx="6"/>
   <text x="160" y="425" class="tb">ElastiCache Redis</text>
-  <text x="160" y="443" class="ts">admission filter (seats + waitlist spots)</text>
+  <text x="160" y="443" class="ts">admission filter (seats left)</text>
   <text x="160" y="458" class="ts">only says NO, never the source of truth</text>
 
   <rect class="cp" x="300" y="400" width="220" height="70" rx="6"/>

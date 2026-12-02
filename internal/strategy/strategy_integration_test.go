@@ -45,7 +45,7 @@ func setup(t *testing.T) (*pgxpool.Pool, context.Context) {
 	stmts := []string{
 		`DROP TABLE IF EXISTS waitlist, enrollments, sections, students CASCADE`,
 		`CREATE TABLE students (id BIGINT PRIMARY KEY)`,
-		`CREATE TABLE sections (id BIGINT PRIMARY KEY, capacity INT NOT NULL, enrolled INT NOT NULL DEFAULT 0)`,
+		`CREATE TABLE sections (id BIGINT PRIMARY KEY, capacity INT NOT NULL, waitlist_cap INT NOT NULL DEFAULT 0, enrolled INT NOT NULL DEFAULT 0)`,
 		`CREATE TABLE enrollments (
 			student_id BIGINT NOT NULL REFERENCES students(id),
 			section_id BIGINT NOT NULL REFERENCES sections(id),

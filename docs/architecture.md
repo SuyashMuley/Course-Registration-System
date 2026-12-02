@@ -14,7 +14,7 @@ Editable source: `architecture.svg`.
 | Seat-count and course-search reads | **AP-leaning** | Redis cache, falling back to the primary. Brief staleness is accepted and measured (E6, E7). |
 | Waitlist view | **AP-leaning** | Cache read. The primary decides ordering. |
 
-Redis may only say **no**; only Postgres can say **yes**. Redis rejects requests early once seats and waitlist spots are full, which protects the database during a spike. A wrong "no" costs a student a retry; a wrong "yes" would break zero over-enrollment, so every request Redis lets through is still decided by Postgres. A background job resyncs the Redis counter from Postgres every few seconds, drops increment it immediately, and an empty Redis (after a restart) lets requests through to Postgres.
+Redis may only say **no**; only Postgres can say **yes**. Redis rejects register requests early once no seats are left (open waitlist space is deliberately not counted, since a register call can never use it), which protects the database during a spike. A wrong "no" costs a student a retry; a wrong "yes" would break zero over-enrollment, so every request Redis lets through is still decided by Postgres. A background job resyncs the Redis counter from Postgres every few seconds, drops increment it immediately, and an empty Redis (after a restart) lets requests through to Postgres.
 
 ## Phasing
 
@@ -30,7 +30,7 @@ Redis may only say **no**; only Postgres can say **yes**. Redis rejects requests
 | Load generator (k6 on EC2) | Simulates thousands of concurrent students. Runs in the same region so E1–E6 are not distorted by cross-region latency. |
 | Application Load Balancer | Spreads requests across N app instances. |
 | Go app instances (EC2, stateless) | Register, drop, waitlist, and seat-count APIs. Expose `/metrics`. Scaled to 1, 2, 4, 8 instances in E2. |
-| ElastiCache Redis | Admission filter (tracks seats + waitlist spots, can only say no) and read cache. |
+| ElastiCache Redis | Admission filter (tracks seats left, can only say no) and read cache. |
 | RDS Postgres primary | Single writer (CP). Holds `sections(capacity, waitlist_cap, enrolled)`, `enrollments`, and `waitlist`. Drop and promote-next happen in one transaction. Registration is a single SQL statement so the row lock lasts about 1 ms. |
 | RDS Multi-AZ standby | Synchronous replica in a second availability zone. Takes over on failure without losing committed writes (tested in E5). |
 | SQS queue + workers *(stretch)* | Optional burst buffer for E4 only. It is not the waitlist (the waitlist lives in Postgres). Workers must be idempotent because standard SQS is at-least-once. |
@@ -52,6 +52,15 @@ Redis may only say **no**; only Postgres can say **yes**. Redis rejects requests
 | Invariant checker | Checks `enrolled <= capacity`, `waitlist <= waitlist_cap`, that no student is both enrolled and waitlisted, and that promotion follows join order. Raises a critical alert. |
 | AWS Budgets | Cost thresholds for our own AWS spend. |
 | SNS topic | Delivers all alerts by email or a chat webhook. |
+
+## Health and failure behavior
+
+| Endpoint / mechanism | Behavior |
+|---|---|
+| `GET /healthz` | Liveness: the process is up. Never touches the database, so a database outage does not make an orchestrator restart healthy instances. |
+| `GET /readyz` | Readiness: pings the database (2 s limit) and returns 503 when it is unreachable. A load balancer should use this one. Redis is not part of readiness, because the Redis strategy fails open. |
+| Redis circuit breaker | After 5 consecutive Redis failures the breaker opens and Redis is skipped for a cooldown (`REDIS_BREAKER_COOLDOWN`, default 5 s); then one request probes Redis and the breaker closes on success. Without it each request waits roughly 400 ms for failed Redis calls. |
+| Strategy counters | The redis strategy exposes `early_rejections`, `passed_to_postgres`, `redis_errors`, `breaker_skipped`, `breaker_opens`, and `counter_loads` (`strategy.CounterSource`); `main.go` logs them at shutdown, and the metrics code can publish them. |
 
 ## Request flows
 
