@@ -61,6 +61,10 @@ func main() {
 	if err := metrics.RegisterStrategyCounters(strat); err != nil { // redis early rejections, breaker, ...
 		log.Fatal(err)
 	}
+	wl := metrics.InstrumentWaitlist(waitlist.New(pool))
+	if err := metrics.RegisterWaitlistSize(pool); err != nil {
+		log.Fatal(err)
+	}
 	if c, ok := strat.(io.Closer); ok { // the redis strategy holds a connection
 		defer c.Close()
 	}
@@ -73,7 +77,7 @@ func main() {
 	srv := &http.Server{
 		Addr: addr,
 		// metrics.Middleware records request metrics and serves GET /metrics.
-		Handler:           metrics.Middleware(api.NewServer(strat, api.PGSections{Pool: pool}, waitlist.New(pool)).WithReadiness(pool).Routes()),
+		Handler:           metrics.Middleware(api.NewServer(strat, api.PGSections{Pool: pool}, wl).WithReadiness(pool).Routes()),
 		ReadHeaderTimeout: 5 * time.Second,
 	}
 

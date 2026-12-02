@@ -11,6 +11,9 @@
 //	              wait for a free connection, and total wait time (the E2 scaling limit)
 //	Strategy      counters the strategy keeps itself (redis: early rejections, requests
 //	              passed to Postgres, Redis errors, circuit-breaker skips/opens) (E3, E5)
+//	Waitlist      join/leave/position/info outcomes and latency; promotions on drop (only
+//	              counted once the drop commits) and how long the promoted student waited;
+//	              students currently waitlisted, read from Postgres on each scrape
 //
 // Plus the standard Go runtime and process metrics. Prometheus adds the instance label,
 // so per-instance numbers come for free when several app servers run behind the ALB.
@@ -26,6 +29,8 @@ import (
 	"time"
 
 	"github.com/SuyashMuley/Course-Registration-System/internal/strategy"
+	"github.com/SuyashMuley/Course-Registration-System/internal/waitlist"
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/collectors"
@@ -50,7 +55,16 @@ type Metrics struct {
 
 	seatOps      *prometheus.CounterVec
 	seatDuration *prometheus.HistogramVec
+
+	waitlistOps      *prometheus.CounterVec
+	waitlistDuration *prometheus.HistogramVec
+	promotions       *prometheus.CounterVec
+	promotionWait    prometheus.Histogram
 }
+
+// waitBuckets cover a student promoted within a load test (seconds) up to one who waited
+// an hour or more (seconds).
+var waitBuckets = []float64{.1, .5, 1, 2.5, 5, 10, 30, 60, 120, 300, 600, 1800, 3600}
 
 // New creates a registry with the service metrics and the Go runtime/process collectors.
 func New() *Metrics {
@@ -78,9 +92,28 @@ func New() *Metrics {
 			Help:    "Time spent in the seat strategy (database work only, no HTTP).",
 			Buckets: latencyBuckets,
 		}, []string{"strategy", "op"}),
+		waitlistOps: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "crs_waitlist_operations_total",
+			Help: "Waitlist operations by operation (join, leave, position, info) and outcome.",
+		}, []string{"op", "outcome"}),
+		waitlistDuration: prometheus.NewHistogramVec(prometheus.HistogramOpts{
+			Name:    "crs_waitlist_operation_duration_seconds",
+			Help:    "Time spent in the waitlist store (database work only, no HTTP).",
+			Buckets: latencyBuckets,
+		}, []string{"op"}),
+		promotions: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "crs_waitlist_promotions_total",
+			Help: "Students promoted from the waitlist into a freed seat, counted when the drop commits.",
+		}, []string{"strategy"}),
+		promotionWait: prometheus.NewHistogram(prometheus.HistogramOpts{
+			Name:    "crs_waitlist_promotion_wait_seconds",
+			Help:    "How long a promoted student had been on the waitlist (database clock).",
+			Buckets: waitBuckets,
+		}),
 	}
 	m.reg.MustRegister(
 		m.requests, m.duration, m.inFlight, m.seatOps, m.seatDuration,
+		m.waitlistOps, m.waitlistDuration, m.promotions, m.promotionWait,
 		collectors.NewGoCollector(),
 		collectors.NewProcessCollector(collectors.ProcessCollectorOpts{}),
 	)
@@ -100,6 +133,12 @@ func InstrumentStrategy(s strategy.SeatStrategy) strategy.SeatStrategy {
 
 // RegisterPool exports pool statistics through Default.
 func RegisterPool(pool *pgxpool.Pool) error { return Default.RegisterPool(pool) }
+
+// InstrumentWaitlist wraps a waitlist store so Default records its outcomes and latency.
+func InstrumentWaitlist(s WaitlistStore) WaitlistStore { return Default.InstrumentWaitlist(s) }
+
+// RegisterWaitlistSize exports the number of waitlisted students through Default.
+func RegisterWaitlistSize(q RowQuerier) error { return Default.RegisterWaitlistSize(q) }
 
 // RegisterStrategyCounters exports a strategy's own counters (if any) through Default.
 func RegisterStrategyCounters(s strategy.SeatStrategy) error {
@@ -167,6 +206,14 @@ func (s *statusRecorder) Unwrap() http.ResponseWriter { return s.ResponseWriter 
 // implements io.Closer or strategy.CounterSource (the redis strategy does both), the
 // wrapper does too and forwards the calls, so callers' type assertions keep working.
 func (m *Metrics) InstrumentStrategy(s strategy.SeatStrategy) strategy.SeatStrategy {
+	name := s.Name()
+	for _, op := range []string{"register", "drop"} {
+		for _, o := range seatOutcomes {
+			m.seatOps.WithLabelValues(name, op, o)
+		}
+		m.seatDuration.WithLabelValues(name, op)
+	}
+	m.promotions.WithLabelValues(name)
 	base := &instrumented{inner: s, m: m}
 	closer, isCloser := s.(io.Closer)
 	counters, isCounters := s.(strategy.CounterSource)
@@ -206,10 +253,19 @@ func (i *instrumented) Register(ctx context.Context, studentID, sectionID int64)
 	return err
 }
 
+// Drop also counts the waitlist promotions the drop made. They are recorded during the
+// transaction and only counted if Drop succeeded, i.e. the transaction committed.
 func (i *instrumented) Drop(ctx context.Context, studentID, sectionID int64) error {
+	ctx, rec := waitlist.WithRecorder(ctx)
 	start := time.Now()
 	err := i.inner.Drop(ctx, studentID, sectionID)
 	i.observe("drop", start, err)
+	if err == nil {
+		for _, p := range rec.Promotions() {
+			i.m.promotions.WithLabelValues(i.inner.Name()).Inc()
+			i.m.promotionWait.Observe(p.Waited.Seconds())
+		}
+	}
 	return err
 }
 
@@ -218,6 +274,17 @@ func (i *instrumented) observe(op string, start time.Time, err error) {
 	i.m.seatOps.WithLabelValues(name, op, outcome(err)).Inc()
 	i.m.seatDuration.WithLabelValues(name, op).Observe(time.Since(start).Seconds())
 }
+
+// Every series a wrapper can produce is created at zero when the wrapper is built.
+// Prometheus computes rate() and increase() from the difference between samples, so a
+// series whose first sample is already 20 (a burst before the first scrape, e.g. E1's
+// opening rush) would otherwise never show those 20 events.
+var (
+	seatOutcomes     = []string{"ok", "full", "already_enrolled", "not_enrolled", "not_found", "canceled", "error"}
+	waitlistOps      = []string{"join", "leave", "position", "info"}
+	waitlistOutcomes = []string{"ok", "seats_available", "already_enrolled", "already_waitlisted",
+		"waitlist_full", "not_waitlisted", "not_found", "canceled", "error"}
+)
 
 func outcome(err error) string {
 	switch {
@@ -342,4 +409,123 @@ func (c *poolCollector) Collect(ch chan<- prometheus.Metric) {
 	counter(c.emptyAcquires, float64(s.EmptyAcquireCount()))
 	counter(c.canceledAcquires, float64(s.CanceledAcquireCount()))
 	counter(c.acquireWait, s.AcquireDuration().Seconds())
+}
+
+// WaitlistStore is the waitlist backend as the API uses it (api.WaitlistStore has the same
+// methods; it is repeated here so this package does not import the API).
+type WaitlistStore interface {
+	Join(ctx context.Context, studentID, sectionID int64) (int, error)
+	Leave(ctx context.Context, studentID, sectionID int64) error
+	Position(ctx context.Context, studentID, sectionID int64) (int, error)
+	Info(ctx context.Context, sectionID int64) (waitlist.Info, error)
+}
+
+// InstrumentWaitlist wraps s; the wrapper returns exactly what s returns.
+func (m *Metrics) InstrumentWaitlist(s WaitlistStore) WaitlistStore {
+	for _, op := range waitlistOps {
+		for _, o := range waitlistOutcomes {
+			m.waitlistOps.WithLabelValues(op, o)
+		}
+		m.waitlistDuration.WithLabelValues(op)
+	}
+	return &instrumentedWaitlist{inner: s, m: m}
+}
+
+type instrumentedWaitlist struct {
+	inner WaitlistStore
+	m     *Metrics
+}
+
+func (w *instrumentedWaitlist) Join(ctx context.Context, studentID, sectionID int64) (int, error) {
+	start := time.Now()
+	pos, err := w.inner.Join(ctx, studentID, sectionID)
+	w.observe("join", start, err)
+	return pos, err
+}
+
+func (w *instrumentedWaitlist) Leave(ctx context.Context, studentID, sectionID int64) error {
+	start := time.Now()
+	err := w.inner.Leave(ctx, studentID, sectionID)
+	w.observe("leave", start, err)
+	return err
+}
+
+func (w *instrumentedWaitlist) Position(ctx context.Context, studentID, sectionID int64) (int, error) {
+	start := time.Now()
+	pos, err := w.inner.Position(ctx, studentID, sectionID)
+	w.observe("position", start, err)
+	return pos, err
+}
+
+func (w *instrumentedWaitlist) Info(ctx context.Context, sectionID int64) (waitlist.Info, error) {
+	start := time.Now()
+	info, err := w.inner.Info(ctx, sectionID)
+	w.observe("info", start, err)
+	return info, err
+}
+
+func (w *instrumentedWaitlist) observe(op string, start time.Time, err error) {
+	w.m.waitlistOps.WithLabelValues(op, waitlistOutcome(err)).Inc()
+	w.m.waitlistDuration.WithLabelValues(op).Observe(time.Since(start).Seconds())
+}
+
+func waitlistOutcome(err error) string {
+	switch {
+	case err == nil:
+		return "ok"
+	case errors.Is(err, waitlist.ErrSeatsAvailable):
+		return "seats_available"
+	case errors.Is(err, waitlist.ErrAlreadyEnrolled):
+		return "already_enrolled"
+	case errors.Is(err, waitlist.ErrAlreadyWaitlisted):
+		return "already_waitlisted"
+	case errors.Is(err, waitlist.ErrWaitlistFull):
+		return "waitlist_full"
+	case errors.Is(err, waitlist.ErrNotWaitlisted):
+		return "not_waitlisted"
+	case errors.Is(err, waitlist.ErrNotFound):
+		return "not_found"
+	case errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded):
+		return "canceled"
+	default:
+		return "error"
+	}
+}
+
+// RowQuerier runs a single-row query. *pgxpool.Pool satisfies it.
+type RowQuerier interface {
+	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
+}
+
+// waitlistSizeTimeout bounds the query so a slow database cannot stall a scrape.
+const waitlistSizeTimeout = time.Second
+
+// RegisterWaitlistSize exports crs_waitlist_entries, the number of students on any
+// waitlist, read from Postgres on every scrape. Every app instance reports the same
+// database-wide value, so dashboards take max() across instances, not sum(). If the query
+// fails the metric is left out of that scrape (a gap in the graph) instead of failing it.
+func (m *Metrics) RegisterWaitlistSize(q RowQuerier) error {
+	return m.reg.Register(&waitlistSizeCollector{
+		q: q,
+		desc: prometheus.NewDesc("crs_waitlist_entries",
+			"Students currently on a waitlist, across all sections (database-wide; same on every instance).",
+			nil, nil),
+	})
+}
+
+type waitlistSizeCollector struct {
+	q    RowQuerier
+	desc *prometheus.Desc
+}
+
+func (c *waitlistSizeCollector) Describe(ch chan<- *prometheus.Desc) { ch <- c.desc }
+
+func (c *waitlistSizeCollector) Collect(ch chan<- prometheus.Metric) {
+	ctx, cancel := context.WithTimeout(context.Background(), waitlistSizeTimeout)
+	defer cancel()
+	var n int64
+	if err := c.q.QueryRow(ctx, `SELECT count(*) FROM waitlist`).Scan(&n); err != nil {
+		return
+	}
+	ch <- prometheus.MustNewConstMetric(c.desc, prometheus.GaugeValue, float64(n))
 }

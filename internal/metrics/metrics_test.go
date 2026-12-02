@@ -12,6 +12,8 @@ import (
 	"time"
 
 	"github.com/SuyashMuley/Course-Registration-System/internal/strategy"
+	"github.com/SuyashMuley/Course-Registration-System/internal/waitlist"
+	"github.com/jackc/pgx/v5"
 	"github.com/prometheus/client_golang/prometheus/testutil"
 )
 
@@ -233,5 +235,201 @@ crs_db_pool_max_conns 20
 	}
 	if problems, err := testutil.CollectAndLint(c); err != nil || len(problems) != 0 {
 		t.Fatalf("lint: %v %v", problems, err)
+	}
+}
+
+type fakeWaitlist struct{ err error }
+
+func (f fakeWaitlist) Join(context.Context, int64, int64) (int, error)     { return 3, f.err }
+func (f fakeWaitlist) Leave(context.Context, int64, int64) error           { return f.err }
+func (f fakeWaitlist) Position(context.Context, int64, int64) (int, error) { return 2, f.err }
+func (f fakeWaitlist) Info(_ context.Context, id int64) (waitlist.Info, error) {
+	return waitlist.Info{SectionID: id, Length: 4, Cap: 5}, f.err
+}
+
+func TestInstrumentWaitlistOutcomes(t *testing.T) {
+	m := New()
+	cases := []struct {
+		err  error
+		want string
+	}{
+		{nil, "ok"},
+		{waitlist.ErrSeatsAvailable, "seats_available"},
+		{waitlist.ErrAlreadyEnrolled, "already_enrolled"},
+		{fmt.Errorf("wrapped: %w", waitlist.ErrAlreadyWaitlisted), "already_waitlisted"},
+		{waitlist.ErrWaitlistFull, "waitlist_full"},
+		{waitlist.ErrNotWaitlisted, "not_waitlisted"},
+		{waitlist.ErrNotFound, "not_found"},
+		{context.Canceled, "canceled"},
+		{errors.New("connection reset"), "error"},
+	}
+	for _, c := range cases {
+		w := m.InstrumentWaitlist(fakeWaitlist{err: c.err})
+		if pos, err := w.Join(context.Background(), 1, 1); pos != 3 || !errors.Is(err, c.err) {
+			t.Fatalf("wrapper changed Join's result: (%d, %v)", pos, err)
+		}
+		if got := testutil.ToFloat64(m.waitlistOps.WithLabelValues("join", c.want)); got != 1 {
+			t.Errorf("join outcome %q count = %v, want 1", c.want, got)
+		}
+	}
+	w := m.InstrumentWaitlist(fakeWaitlist{})
+	_ = w.Leave(context.Background(), 1, 1)
+	_, _ = w.Position(context.Background(), 1, 1)
+	if info, _ := w.Info(context.Background(), 7); info.SectionID != 7 || info.Length != 4 {
+		t.Fatalf("wrapper changed Info: %+v", info)
+	}
+	for _, op := range []string{"leave", "position", "info"} {
+		if got := testutil.ToFloat64(m.waitlistOps.WithLabelValues(op, "ok")); got != 1 {
+			t.Errorf("%s ok = %v, want 1", op, got)
+		}
+	}
+	if got := testutil.CollectAndCount(m.waitlistDuration); got != 4 {
+		t.Errorf("duration series = %d, want 4 (one per op)", got)
+	}
+}
+
+// promotingStrategy stands in for atomic/locking: its Drop promotes students the way
+// waitlist.PromoteNext does, by adding them to the context's Recorder, then returns err
+// (an error means the transaction rolled back).
+type promotingStrategy struct {
+	fakeStrategy
+	promote []time.Duration
+	dropErr error
+}
+
+func (p promotingStrategy) Drop(ctx context.Context, _, sectionID int64) error {
+	if rec := waitlist.RecorderFrom(ctx); rec != nil {
+		for i, w := range p.promote {
+			rec.Add(waitlist.Promotion{SectionID: sectionID, StudentID: int64(100 + i), Waited: w})
+		}
+	}
+	return p.dropErr
+}
+
+func TestDropCountsPromotionsOnlyWhenCommitted(t *testing.T) {
+	m := New()
+	ok := m.InstrumentStrategy(promotingStrategy{promote: []time.Duration{2 * time.Second, 40 * time.Second}})
+	if err := ok.Drop(context.Background(), 1, 1); err != nil {
+		t.Fatal(err)
+	}
+	if got := testutil.ToFloat64(m.promotions.WithLabelValues("fake")); got != 2 {
+		t.Fatalf("promotions = %v, want 2", got)
+	}
+
+	// The transaction rolled back: its promotions never happened and must not be counted.
+	failed := m.InstrumentStrategy(promotingStrategy{promote: []time.Duration{time.Second}, dropErr: errors.New("commit failed")})
+	if err := failed.Drop(context.Background(), 1, 1); err == nil {
+		t.Fatal("want the drop error back")
+	}
+	if got := testutil.ToFloat64(m.promotions.WithLabelValues("fake")); got != 2 {
+		t.Fatalf("promotions after a rolled-back drop = %v, want still 2", got)
+	}
+
+	want := `
+# HELP crs_waitlist_promotion_wait_seconds How long a promoted student had been on the waitlist (database clock).
+# TYPE crs_waitlist_promotion_wait_seconds histogram
+crs_waitlist_promotion_wait_seconds_bucket{le="0.1"} 0
+crs_waitlist_promotion_wait_seconds_bucket{le="0.5"} 0
+crs_waitlist_promotion_wait_seconds_bucket{le="1"} 0
+crs_waitlist_promotion_wait_seconds_bucket{le="2.5"} 1
+crs_waitlist_promotion_wait_seconds_bucket{le="5"} 1
+crs_waitlist_promotion_wait_seconds_bucket{le="10"} 1
+crs_waitlist_promotion_wait_seconds_bucket{le="30"} 1
+crs_waitlist_promotion_wait_seconds_bucket{le="60"} 2
+crs_waitlist_promotion_wait_seconds_bucket{le="120"} 2
+crs_waitlist_promotion_wait_seconds_bucket{le="300"} 2
+crs_waitlist_promotion_wait_seconds_bucket{le="600"} 2
+crs_waitlist_promotion_wait_seconds_bucket{le="1800"} 2
+crs_waitlist_promotion_wait_seconds_bucket{le="3600"} 2
+crs_waitlist_promotion_wait_seconds_bucket{le="+Inf"} 2
+crs_waitlist_promotion_wait_seconds_sum 42
+crs_waitlist_promotion_wait_seconds_count 2
+`
+	if err := testutil.CollectAndCompare(m.promotionWait, strings.NewReader(want)); err != nil {
+		t.Error(err)
+	}
+}
+
+type fakeRow struct {
+	n   int64
+	err error
+}
+
+func (r fakeRow) Scan(dest ...any) error {
+	if r.err != nil {
+		return r.err
+	}
+	*dest[0].(*int64) = r.n
+	return nil
+}
+
+type fakeQuerier struct{ row fakeRow }
+
+func (q fakeQuerier) QueryRow(context.Context, string, ...any) pgx.Row { return q.row }
+
+func TestWaitlistSize(t *testing.T) {
+	m := New()
+	if err := m.RegisterWaitlistSize(fakeQuerier{fakeRow{n: 17}}); err != nil {
+		t.Fatal(err)
+	}
+	want := `
+# HELP crs_waitlist_entries Students currently on a waitlist, across all sections (database-wide; same on every instance).
+# TYPE crs_waitlist_entries gauge
+crs_waitlist_entries 17
+`
+	if err := testutil.GatherAndCompare(m.reg, strings.NewReader(want), "crs_waitlist_entries"); err != nil {
+		t.Error(err)
+	}
+
+	// A failing query leaves the metric out; the rest of the scrape still works.
+	down := New()
+	if err := down.RegisterWaitlistSize(fakeQuerier{fakeRow{err: errors.New("database down")}}); err != nil {
+		t.Fatal(err)
+	}
+	if n, err := testutil.GatherAndCount(down.reg, "crs_waitlist_entries"); err != nil || n != 0 {
+		t.Fatalf("with the database down: %d series, err %v; want 0, nil", n, err)
+	}
+	if n, _ := testutil.GatherAndCount(down.reg, "go_goroutines"); n != 1 {
+		t.Fatal("a failing waitlist query broke the rest of the scrape")
+	}
+}
+
+// Series exist at zero before the first event, so a burst before the first scrape still
+// shows up in rate(). Every outcome the mappers can return must be in the pre-created lists.
+func TestSeriesStartAtZero(t *testing.T) {
+	m := New()
+	m.InstrumentStrategy(fakeStrategy{})
+	m.InstrumentWaitlist(fakeWaitlist{})
+
+	if got, want := testutil.CollectAndCount(m.seatOps), 2*len(seatOutcomes); got != want {
+		t.Errorf("seat operation series = %d, want %d", got, want)
+	}
+	if got, want := testutil.CollectAndCount(m.waitlistOps), len(waitlistOps)*len(waitlistOutcomes); got != want {
+		t.Errorf("waitlist operation series = %d, want %d", got, want)
+	}
+	if got := testutil.ToFloat64(m.promotions.WithLabelValues("fake")); got != 0 {
+		t.Errorf("promotions = %v, want a zero series", got)
+	}
+
+	in := func(list []string, s string) bool {
+		for _, x := range list {
+			if x == s {
+				return true
+			}
+		}
+		return false
+	}
+	for _, err := range []error{nil, strategy.ErrSectionFull, strategy.ErrAlreadyEnrolled,
+		strategy.ErrNotEnrolled, strategy.ErrNotFound, context.Canceled, errors.New("x")} {
+		if o := outcome(err); !in(seatOutcomes, o) {
+			t.Errorf("seat outcome %q is not pre-created", o)
+		}
+	}
+	for _, err := range []error{nil, waitlist.ErrSeatsAvailable, waitlist.ErrAlreadyEnrolled,
+		waitlist.ErrAlreadyWaitlisted, waitlist.ErrWaitlistFull, waitlist.ErrNotWaitlisted,
+		waitlist.ErrNotFound, context.Canceled, errors.New("x")} {
+		if o := waitlistOutcome(err); !in(waitlistOutcomes, o) {
+			t.Errorf("waitlist outcome %q is not pre-created", o)
+		}
 	}
 }

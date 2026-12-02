@@ -16,6 +16,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/SuyashMuley/Course-Registration-System/internal/db"
 	"github.com/SuyashMuley/Course-Registration-System/internal/strategy"
@@ -211,6 +212,46 @@ func TestDropPromotesFirstInLine(t *testing.T) {
 	wantErr(t, "drop not enrolled", seats.Drop(ctx, 9, 1), strategy.ErrNotEnrolled)
 	if _, waiting := checkInvariants(t, ctx, pool); waiting != 2 {
 		t.Fatalf("waiting=%d after failed drop, want 2", waiting)
+	}
+}
+
+// A Recorder in the context sees each promotion made by a Drop, in order, with the time
+// the student waited. Without one, promotion works exactly the same.
+func TestDropRecordsPromotions(t *testing.T) {
+	pool, ctx := setup(t, 2, 5, 10)
+	seats := strategy.NewAtomic(pool)
+	wl := waitlist.New(pool)
+
+	mustRegister(t, ctx, seats, 1, 2)
+	mustJoin(t, ctx, wl, 3, 1)
+	mustJoin(t, ctx, wl, 4, 2)
+	time.Sleep(50 * time.Millisecond) // so the wait is measurably > 0
+
+	rctx, rec := waitlist.WithRecorder(ctx)
+	if err := seats.Drop(rctx, 1, 1); err != nil {
+		t.Fatal(err)
+	}
+	got := rec.Promotions()
+	if len(got) != 1 || got[0].StudentID != 3 || got[0].SectionID != 1 {
+		t.Fatalf("promotions = %+v, want student 3 in section 1", got)
+	}
+	if got[0].Waited < 50*time.Millisecond || got[0].Waited > time.Minute {
+		t.Fatalf("waited = %v, want between 50ms and 1m", got[0].Waited)
+	}
+
+	// A drop that promotes nobody (no one left in line after 4) records nothing.
+	if err := seats.Drop(ctx, 2, 1); err != nil { // no recorder: 4 promoted silently
+		t.Fatal(err)
+	}
+	rctx, rec = waitlist.WithRecorder(ctx)
+	if err := seats.Drop(rctx, 3, 1); err != nil {
+		t.Fatal(err)
+	}
+	if got := rec.Promotions(); len(got) != 0 {
+		t.Fatalf("promotions with an empty waitlist = %+v, want none", got)
+	}
+	if waitlist.RecorderFrom(ctx) != nil {
+		t.Fatal("plain context has a recorder")
 	}
 }
 
